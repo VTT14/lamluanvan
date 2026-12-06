@@ -60,6 +60,7 @@ init_db()
 app = FastAPI(
     title="ScholarStudio — Công ty AI Viết Báo Cáo & Luận Văn",
     version="1.1.0",
+    redirect_slashes=False,
 )
 
 app.add_middleware(
@@ -464,6 +465,8 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/", response_class=HTMLResponse)
+@app.get("/api/index", response_class=HTMLResponse)
+@app.get("/api/index.py", response_class=HTMLResponse)
 def serve_index() -> HTMLResponse:
     index_file = STATIC_DIR / "index.html"
     if not index_file.exists():
