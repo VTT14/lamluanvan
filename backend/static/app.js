@@ -1,4 +1,18 @@
-/* Frontend Controller for ScholarStudio AI Report & Thesis Company */
+/* Frontend Controller for ScholarStudio AI (Local + Vercel Serverless Step Engine & Snapshot Sync) */
+
+const LS_SETTINGS_KEY = "scholarstudio_settings_v1";
+const LS_INDEX_KEY = "scholarstudio_proj_index_v1";
+const LS_SNAP_PREFIX = "scholarstudio_snap_";
+
+const ACTIVE_STATUSES = new Set([
+  "created",
+  "analyzing_inputs",
+  "generating_outline",
+  "researching",
+  "extracting_evidence",
+  "writing",
+  "qa_formatting",
+]);
 
 const state = {
   projects: [],
@@ -7,7 +21,8 @@ const state = {
   outlineDraft: [],
   selectedFiles: [],
   explicitSamples: new Set(),
-  sse: null,
+  stepRunnerActive: false,
+  isServerless: false,
   editingSectionKey: null,
 };
 
@@ -19,8 +34,8 @@ const STATUS_LABELS = {
   awaiting_outline_confirm: ["Chờ bạn duyệt Sườn bài", "badge-amber"],
   researching: ["Phòng 2: Đang tìm tài liệu", "badge-blue"],
   extracting_evidence: ["Phòng 3: Đang đọc & bóc tách", "badge-blue"],
-  writing: ["Phòng 4: Đang viết bản thảo", "badge-blue"],
-  qa_formatting: ["Phòng 5: Đang kiểm duyệt & xuất file", "badge-blue"],
+  writing: ["Phòng 4: Đang viết từng mục", "badge-blue"],
+  qa_formatting: ["Phòng 5: Kiểm duyệt & Xuất file", "badge-blue"],
   completed: ["Hoàn thành xuất bản", "badge-green"],
   failed: ["Tạm dừng (Cần kiểm tra)", "badge-red"],
 };
@@ -54,22 +69,93 @@ function toast(msg) {
   el.className = "toast";
   el.textContent = msg;
   $("toastContainer").appendChild(el);
-  setTimeout(() => el.remove(), 3600);
+  setTimeout(() => el.remove(), 3800);
+}
+
+/* ==================== LOCAL SNAPSHOT CACHE (GUARDS VERCEL /TMP RESETS) ==================== */
+function getCachedSettings() {
+  try {
+    return JSON.parse(localStorage.getItem(LS_SETTINGS_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function setCachedSettings(s) {
+  try {
+    localStorage.setItem(LS_SETTINGS_KEY, JSON.stringify(s || {}));
+  } catch {}
+}
+
+function saveSnapshotLocally(bundle) {
+  if (!bundle || !bundle.project || !bundle.project.id) return;
+  const p = bundle.project;
+  try {
+    if (bundle.snapshot) {
+      localStorage.setItem(LS_SNAP_PREFIX + p.id, JSON.stringify(bundle.snapshot));
+    }
+    const idx = JSON.parse(localStorage.getItem(LS_INDEX_KEY) || "[]").filter((x) => x.id !== p.id);
+    idx.unshift({
+      id: p.id,
+      title: p.title,
+      status: p.status,
+      updated_at: p.updated_at || new Date().toISOString(),
+    });
+    localStorage.setItem(LS_INDEX_KEY, JSON.stringify(idx.slice(0, 30)));
+  } catch (e) {
+    console.warn("Local snapshot storage full or unavailable:", e);
+  }
+}
+
+function removeSnapshotLocally(projectId) {
+  try {
+    localStorage.removeItem(LS_SNAP_PREFIX + projectId);
+    const idx = JSON.parse(localStorage.getItem(LS_INDEX_KEY) || "[]").filter((x) => x.id !== projectId);
+    localStorage.setItem(LS_INDEX_KEY, JSON.stringify(idx));
+  } catch {}
 }
 
 async function api(url, opts = {}) {
   const res = await fetch(url, opts);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.detail || `Lỗi HTTP ${res.status}`);
+    const err = new Error(data.detail || `Lỗi HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
   }
   return data;
+}
+
+async function ensureProjectRestoredIfColdStart(projectId) {
+  try {
+    return await api(`/api/projects/${projectId}`);
+  } catch (err) {
+    if (err.status === 404) {
+      const rawSnap = localStorage.getItem(LS_SNAP_PREFIX + projectId);
+      if (rawSnap) {
+        return await api("/api/projects/restore", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: rawSnap,
+        });
+      }
+    }
+    throw err;
+  }
 }
 
 /* ==================== SETTINGS ==================== */
 async function loadSettings() {
   try {
-    const s = await api("/api/settings");
+    const serverS = await api("/api/settings");
+    state.isServerless = Boolean(serverS.is_serverless);
+    const localS = getCachedSettings();
+    const s = { ...serverS };
+    for (const [k, v] of Object.entries(localS)) {
+      if (v && !s[k]) s[k] = v;
+    }
+    if (localS.provider) s.provider = localS.provider;
+
     $("setProvider").value = s.provider || "gemini";
     $("setGeminiKey").value = s.gemini_api_key || "";
     $("setGeminiFast").value = s.gemini_fast_model || "gemini-3.5-flash-lite";
@@ -81,7 +167,7 @@ async function loadSettings() {
     $("setOllamaBase").value = s.ollama_base_url || "http://localhost:11434/v1";
     $("setOllamaModel").value = s.ollama_model || "qwen2.5:14b";
 
-    $("envGeminiHint").classList.toggle("hidden", !s.has_env_gemini_key);
+    $("envGeminiHint").classList.toggle("hidden", !serverS.has_env_gemini_key);
     updateProviderBoxes();
     const badgeMap = { gemini: "Gemini", openai: "OpenAI", ollama: "Ollama" };
     $("providerBadge").textContent = badgeMap[s.provider] || s.provider;
@@ -115,7 +201,20 @@ function collectSettingsPayload() {
 /* ==================== SIDEBAR PROJECTS ==================== */
 async function refreshProjectList() {
   const data = await api("/api/projects");
-  state.projects = data.projects || [];
+  state.isServerless = Boolean(data.is_serverless);
+  const serverProjs = data.projects || [];
+  const byId = new Map(serverProjs.map((p) => [p.id, p]));
+
+  try {
+    const localIdx = JSON.parse(localStorage.getItem(LS_INDEX_KEY) || "[]");
+    for (const lp of localIdx) {
+      if (!byId.has(lp.id) && localStorage.getItem(LS_SNAP_PREFIX + lp.id)) {
+        byId.set(lp.id, lp);
+      }
+    }
+  } catch {}
+
+  state.projects = Array.from(byId.values());
   const box = $("projectList");
   if (!state.projects.length) {
     box.innerHTML = `<div style="color:#64748b;font-size:12.5px;padding:8px;">Chưa có dự án nào.</div>`;
@@ -152,7 +251,8 @@ async function refreshProjectList() {
 
 async function handleDeleteProject(id) {
   if (!confirm("Bạn có chắc muốn xóa dự án báo cáo này không?")) return;
-  await api(`/api/projects/${id}`, { method: "DELETE" });
+  await api(`/api/projects/${id}`, { method: "DELETE" }).catch(() => {});
+  removeSnapshotLocally(id);
   if (state.currentProjectId === id) {
     showCreateView();
   }
@@ -162,11 +262,8 @@ async function handleDeleteProject(id) {
 
 /* ==================== CREATE VIEW & FILE UPLOAD ==================== */
 function showCreateView() {
-  if (state.sse) {
-    state.sse.close();
-    state.sse = null;
-  }
   state.currentProjectId = null;
+  state.stepRunnerActive = false;
   $("viewCreate").classList.remove("hidden");
   $("viewWorkspace").classList.add("hidden");
   refreshProjectList();
@@ -217,6 +314,10 @@ function renderSelectedFiles() {
 
 function addFilesToSelection(fileList) {
   for (const f of fileList) {
+    if (state.isServerless && f.size > 4.4 * 1024 * 1024) {
+      alert(`Lưu ý trên Vercel: File "${f.name}" lớn hơn giới hạn 4.4 MB mỗi file của Vercel Serverless. Vui lòng nén nhỏ hoặc tách file.`);
+      continue;
+    }
     if (!state.selectedFiles.some((x) => x.name === f.name && x.size === f.size)) {
       state.selectedFiles.push(f);
     }
@@ -224,69 +325,67 @@ function addFilesToSelection(fileList) {
   renderSelectedFiles();
 }
 
-/* ==================== WORKSPACE & SSE ==================== */
+/* ==================== WORKSPACE & ATOMIC STEP RUNNER ==================== */
 async function openProject(projectId, preserveOutlineEdits = false) {
   state.currentProjectId = projectId;
   $("viewCreate").classList.add("hidden");
   $("viewWorkspace").classList.remove("hidden");
 
-  const bundle = await api(`/api/projects/${projectId}`);
+  const bundle = await ensureProjectRestoredIfColdStart(projectId);
+  applyBundleUpdate(bundle, preserveOutlineEdits);
+  await refreshProjectList();
+
+  if (ACTIVE_STATUSES.has(bundle.project.status)) {
+    driveStepPipeline(projectId);
+  }
+}
+
+function applyBundleUpdate(bundle, preserveOutlineEdits = false) {
+  const prevStatus = state.bundle?.project?.status;
   state.bundle = bundle;
+  saveSnapshotLocally(bundle);
+
   if (!preserveOutlineEdits || !state.outlineDraft.length) {
     state.outlineDraft = JSON.parse(JSON.stringify(bundle.project.outline || []));
   }
+  renderWorkspace(preserveOutlineEdits);
 
-  renderWorkspace();
-  refreshProjectList();
-  connectProjectSSE(projectId, bundle.logs.length ? bundle.logs[bundle.logs.length - 1].id : 0);
+  if (bundle.project.status === "completed" && prevStatus && prevStatus !== "completed") {
+    switchTab("tabManuscript");
+    toast("🎉 Công ty AI đã hoàn thành báo cáo & xuất file Word/PDF!");
+  }
 }
 
-function connectProjectSSE(projectId, lastLogId) {
-  if (state.sse) {
-    state.sse.close();
-    state.sse = null;
+async function driveStepPipeline(projectId) {
+  if (state.stepRunnerActive) return;
+  state.stepRunnerActive = true;
+  $("liveIndicator").classList.remove("hidden");
+
+  try {
+    while (state.currentProjectId === projectId) {
+      await ensureProjectRestoredIfColdStart(projectId);
+      const res = await api(`/api/projects/${projectId}/run-step`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings_override: getCachedSettings() }),
+      });
+
+      if (state.currentProjectId !== projectId) break;
+      const keepOutlineDom = res.project.status === "awaiting_outline_confirm" && state.outlineDraft.length > 0 && false;
+      applyBundleUpdate(res, keepOutlineDom);
+      await refreshProjectList();
+
+      if (!res.needs_more_steps || res.paused_for_user || !ACTIVE_STATUSES.has(res.project.status)) {
+        break;
+      }
+    }
+  } catch (err) {
+    console.error("Step pipeline error:", err);
+    toast(`⚠️ Tạm dừng: ${err.message}`);
+  } finally {
+    state.stepRunnerActive = false;
+    $("liveIndicator").classList.toggle("hidden", !ACTIVE_STATUSES.has(state.bundle?.project?.status));
   }
-  const es = new EventSource(`/api/projects/${projectId}/stream?last_log_id=${lastLogId}`);
-  state.sse = es;
-
-  es.onmessage = async (ev) => {
-    if (!ev.data) return;
-    const payload = JSON.parse(ev.data);
-    if (state.currentProjectId !== projectId) return;
-
-    const prevStatus = state.bundle?.project?.status;
-    const newStatus = payload.project.status;
-
-    if (payload.new_logs && payload.new_logs.length) {
-      state.bundle.logs.push(...payload.new_logs);
-      renderLogs(state.bundle.logs);
-    }
-
-    state.bundle.project = payload.project;
-    state.bundle.is_running = payload.is_running;
-
-    // Khi chuyển pha quan trọng hoặc có mục mới hoàn thành -> tải bản đầy đủ để cập nhật Sườn bài / Thẻ / Bản thảo
-    if (
-      prevStatus !== newStatus ||
-      ["writing", "qa_formatting", "completed", "awaiting_outline_confirm", "awaiting_sample_choice"].includes(newStatus)
-    ) {
-      const fresh = await api(`/api/projects/${projectId}`);
-      const keepDraft = newStatus === "awaiting_outline_confirm" && prevStatus === "awaiting_outline_confirm";
-      state.bundle = fresh;
-      if (!keepDraft) {
-        state.outlineDraft = JSON.parse(JSON.stringify(fresh.project.outline || []));
-      }
-      renderWorkspace(keepDraft);
-      refreshProjectList();
-
-      if (newStatus === "completed" && prevStatus !== "completed") {
-        switchTab("tabManuscript");
-        toast("🎉 Công ty AI đã hoàn thành báo cáo & xuất file Word/PDF!");
-      }
-    } else {
-      renderHeaderAndDepartments();
-    }
-  };
 }
 
 function renderWorkspace(skipOutlineDomRebuild = false) {
@@ -298,6 +397,16 @@ function renderWorkspace(skipOutlineDomRebuild = false) {
   renderLogs(state.bundle.logs || []);
   renderSourcesAndEvidence();
   renderManuscript();
+}
+
+async function downloadExportFile(fmt) {
+  if (!state.currentProjectId) return;
+  try {
+    await ensureProjectRestoredIfColdStart(state.currentProjectId);
+    window.open(`/api/projects/${state.currentProjectId}/download/${fmt}`, "_blank");
+  } catch (e) {
+    alert(e.message);
+  }
 }
 
 function renderHeaderAndDepartments() {
@@ -312,9 +421,8 @@ function renderHeaderAndDepartments() {
   stBadge.textContent = stLabel;
   stBadge.className = `badge ${stCls}`;
 
-  $("liveIndicator").classList.toggle("hidden", !state.bundle.is_running);
+  $("liveIndicator").classList.toggle("hidden", !ACTIVE_STATUSES.has(p.status));
 
-  // Error banner
   const isFailed = p.status === "failed";
   $("wsErrorBanner").classList.toggle("hidden", !isFailed);
   $("btnRetryProject").classList.toggle("hidden", !isFailed);
@@ -322,16 +430,10 @@ function renderHeaderAndDepartments() {
     $("wsErrorText").textContent = p.error_message || "Đã xảy ra lỗi kết nối API.";
   }
 
-  // Download buttons in header
-  const hasFiles = p.status === "completed" || Boolean(p.docx_path);
-  $("btnHeaderDocx").classList.toggle("hidden", !hasFiles);
-  $("btnHeaderPdf").classList.toggle("hidden", !hasFiles);
-  if (hasFiles) {
-    $("btnHeaderDocx").href = `/api/projects/${p.id}/download/docx`;
-    $("btnHeaderPdf").href = `/api/projects/${p.id}/download/pdf`;
-  }
+  const hasContent = p.status === "completed" || (state.bundle.sections || []).some((s) => (s.content_md || "").length > 0);
+  $("btnHeaderDocx").classList.toggle("hidden", !hasContent);
+  $("btnHeaderPdf").classList.toggle("hidden", !hasContent);
 
-  // 5 Department Cards
   const curDept = p.current_department || 1;
   document.querySelectorAll(".dept-card").forEach((card) => {
     const d = Number(card.getAttribute("data-dept"));
@@ -360,9 +462,7 @@ function renderHeaderAndDepartments() {
     }
   });
 
-  // Footer confirm outline visibility
-  const showConfirm = p.status === "awaiting_outline_confirm";
-  $("confirmOutlineFooter").classList.toggle("hidden", !showConfirm);
+  $("confirmOutlineFooter").classList.toggle("hidden", p.status !== "awaiting_outline_confirm");
 }
 
 function renderSampleChoicePrompt() {
@@ -446,7 +546,6 @@ function renderOutlineEditor() {
     })
     .join("");
 
-  // Bind input changes into state.outlineDraft
   box.querySelectorAll("input[data-ch-field]").forEach((inp) => {
     inp.addEventListener("input", () => {
       const c = Number(inp.getAttribute("data-c"));
@@ -464,7 +563,6 @@ function renderOutlineEditor() {
     });
   });
 
-  // Bind structure action buttons
   box.querySelectorAll("button[data-act]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const act = btn.getAttribute("data-act");
@@ -560,7 +658,6 @@ function renderSourcesAndEvidence() {
       .join("");
   }
 
-  // Populate filter dropdown
   const sel = $("filterEvidenceSection");
   const curFilter = sel.value;
   sel.innerHTML =
@@ -636,9 +733,6 @@ function renderManuscript() {
   $("mTotalWords").textContent = `${totalWords.toLocaleString("vi-VN")} từ`;
   $("mVerifiedCites").textContent = `${qa.verified_citation_mentions || 0} lượt (${qa.unique_sources_cited || 0} nguồn)`;
   $("mBibCount").textContent = `${bib.length} tài liệu`;
-
-  $("btnDownloadDocx").href = `/api/projects/${p.id}/download/docx`;
-  $("btnDownloadPdf").href = `/api/projects/${p.id}/download/pdf`;
 
   const writtenSecs = sections.filter((s) => (s.content_md || "").trim().length > 0);
   const paper = $("manuscriptPaper");
@@ -718,15 +812,14 @@ function renderManuscript() {
       btn.disabled = true;
       btn.textContent = "Đang lưu & chế bản...";
       try {
+        await ensureProjectRestoredIfColdStart(p.id);
         const res = await api(`/api/projects/${p.id}/section`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ section_key: k, content_md: newMd }),
         });
-        state.bundle.project = res.project;
-        state.bundle.sections = res.sections;
         state.editingSectionKey = null;
-        renderManuscript();
+        applyBundleUpdate(res, true);
         toast("Đã lưu nội dung và cập nhật lại file Word & PDF!");
       } catch (e) {
         alert(e.message);
@@ -750,9 +843,22 @@ function switchTab(tabId) {
 function initEvents() {
   $("btnNewProject").addEventListener("click", showCreateView);
 
-  // Tabs
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
+  });
+
+  // Download buttons (ensure cold-start restore before opening download URL)
+  ["btnHeaderDocx", "btnDownloadDocx"].forEach((id) => {
+    $(id).addEventListener("click", (e) => {
+      e.preventDefault();
+      downloadExportFile("docx");
+    });
+  });
+  ["btnHeaderPdf", "btnDownloadPdf"].forEach((id) => {
+    $(id).addEventListener("click", (e) => {
+      e.preventDefault();
+      downloadExportFile("pdf");
+    });
   });
 
   // Dropzone
@@ -774,12 +880,12 @@ function initEvents() {
     if (e.dataTransfer.files.length) addFilesToSelection(e.dataTransfer.files);
   });
 
-  // Create form submit
+  // Create form submit (per-file chunked upload so multiple PDFs never exceed Vercel's 4.5MB per-request cap)
   $("formCreateProject").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = $("btnSubmitCreate");
     btn.disabled = true;
-    btn.textContent = "Đang khởi tạo & tải tài liệu...";
+    btn.textContent = "Đang khởi tạo dự án...";
     try {
       const fd = new FormData();
       fd.append("title", $("inpTitle").value.trim());
@@ -790,19 +896,27 @@ function initEvents() {
       fd.append("institution", $("inpInstitution").value.trim());
       fd.append("description", $("inpDesc").value.trim());
       fd.append("auto_search", $("inpAutoSearch").checked ? "true" : "false");
-      fd.append("explicit_sample_names", JSON.stringify(Array.from(state.explicitSamples)));
-      for (const f of state.selectedFiles) {
-        fd.append("files", f);
+      fd.append("defer_start", "true");
+
+      const created = await api("/api/projects", { method: "POST", body: fd });
+      const pid = created.project.id;
+
+      for (let i = 0; i < state.selectedFiles.length; i++) {
+        const f = state.selectedFiles[i];
+        btn.textContent = `Đang tải tài liệu (${i + 1}/${state.selectedFiles.length}): ${f.name}...`;
+        const ufd = new FormData();
+        ufd.append("file", f);
+        ufd.append("is_sample", state.explicitSamples.has(f.name) ? "true" : "false");
+        await api(`/api/projects/${pid}/upload`, { method: "POST", body: ufd });
       }
 
-      const res = await api("/api/projects", { method: "POST", body: fd });
       $("formCreateProject").reset();
       state.selectedFiles = [];
       state.explicitSamples.clear();
       renderSelectedFiles();
 
       switchTab("tabOutline");
-      await openProject(res.project.id);
+      await openProject(pid);
     } catch (err) {
       alert(err.message);
     } finally {
@@ -812,33 +926,25 @@ function initEvents() {
   });
 
   // Sample Choice Yes / No
-  $("btnSampleYes").addEventListener("click", async () => {
+  const handleSampleAnswer = async (useSample) => {
     if (!state.currentProjectId) return;
-    await api(`/api/projects/${state.currentProjectId}/sample-choice`, {
+    const pid = state.currentProjectId;
+    await ensureProjectRestoredIfColdStart(pid);
+    const bundle = await api(`/api/projects/${pid}/sample-choice`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        use_sample: true,
+        use_sample: useSample,
         include_sample_as_source: $("chkIncludeSampleRef").checked,
       }),
     });
     $("sampleChoiceCard").classList.add("hidden");
-    toast("Phòng 1 đang lập sườn bài dựa trên cấu trúc Bài mẫu...");
-  });
-
-  $("btnSampleNo").addEventListener("click", async () => {
-    if (!state.currentProjectId) return;
-    await api(`/api/projects/${state.currentProjectId}/sample-choice`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        use_sample: false,
-        include_sample_as_source: $("chkIncludeSampleRef").checked,
-      }),
-    });
-    $("sampleChoiceCard").classList.add("hidden");
-    toast("Phòng 1 đang tự thiết kế sườn bài chuẩn cho đề tài...");
-  });
+    applyBundleUpdate(bundle);
+    toast(useSample ? "Phòng 1 đang lập sườn bài theo cấu trúc Bài mẫu..." : "Phòng 1 đang tự thiết kế sườn bài chuẩn...");
+    driveStepPipeline(pid);
+  };
+  $("btnSampleYes").addEventListener("click", () => handleSampleAnswer(true));
+  $("btnSampleNo").addEventListener("click", () => handleSampleAnswer(false));
 
   // Outline Buttons
   $("btnAddChapter").addEventListener("click", () => {
@@ -848,20 +954,20 @@ function initEvents() {
       title: "Tiêu đề chương mới",
       notes: "",
       word_target: 500,
-      sections: [
-        { number: `${n}.1`, title: "Mục con thứ nhất", notes: "", word_target: 450 },
-      ],
+      sections: [{ number: `${n}.1`, title: "Mục con thứ nhất", notes: "", word_target: 450 }],
     });
     renderOutlineEditor();
   });
 
   $("btnSaveOutlineDraft").addEventListener("click", async () => {
     if (!state.currentProjectId) return;
-    await api(`/api/projects/${state.currentProjectId}/outline`, {
+    await ensureProjectRestoredIfColdStart(state.currentProjectId);
+    const res = await api(`/api/projects/${state.currentProjectId}/outline`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ outline: state.outlineDraft }),
     });
+    applyBundleUpdate(res, true);
     toast("Đã lưu sườn bài.");
   });
 
@@ -876,14 +982,19 @@ function initEvents() {
     btn.disabled = true;
     btn.textContent = "Đang chỉnh...";
     try {
+      await ensureProjectRestoredIfColdStart(state.currentProjectId);
       const res = await api(`/api/projects/${state.currentProjectId}/outline/refine`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ outline: state.outlineDraft, feedback: fb }),
+        body: JSON.stringify({
+          outline: state.outlineDraft,
+          feedback: fb,
+          settings_override: getCachedSettings(),
+        }),
       });
       state.outlineDraft = res.outline;
       $("inpOutlineFeedback").value = "";
-      renderOutlineEditor();
+      applyBundleUpdate(res);
       toast("AI đã cập nhật lại sườn bài!");
     } catch (e) {
       alert(e.message);
@@ -899,15 +1010,19 @@ function initEvents() {
       alert("Sườn bài đang trống!");
       return;
     }
+    const pid = state.currentProjectId;
     $("btnConfirmOutline").disabled = true;
     try {
-      await api(`/api/projects/${state.currentProjectId}/confirm-outline`, {
+      await ensureProjectRestoredIfColdStart(pid);
+      const bundle = await api(`/api/projects/${pid}/confirm-outline`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ outline: state.outlineDraft }),
       });
       $("confirmOutlineFooter").classList.add("hidden");
-      toast("Đã xác nhận sườn bài! Các phòng ban đang bắt đầu nghiên cứu và viết báo cáo.");
+      applyBundleUpdate(bundle, true);
+      toast("Đã xác nhận sườn bài! Dây chuyền Phòng 2 → 3 → 4 → 5 đang chạy.");
+      driveStepPipeline(pid);
     } catch (e) {
       alert(e.message);
     } finally {
@@ -918,30 +1033,32 @@ function initEvents() {
   // Retry buttons
   const retryHandler = async () => {
     if (!state.currentProjectId) return;
-    await api(`/api/projects/${state.currentProjectId}/retry`, { method: "POST" });
+    const pid = state.currentProjectId;
+    await ensureProjectRestoredIfColdStart(pid);
+    const bundle = await api(`/api/projects/${pid}/retry`, { method: "POST" });
+    applyBundleUpdate(bundle, true);
     toast("Đang tiếp tục tiến trình...");
+    driveStepPipeline(pid);
   };
   $("btnRetryProject").addEventListener("click", retryHandler);
   $("btnErrorRetry").addEventListener("click", retryHandler);
   $("btnErrorSettings").addEventListener("click", () => $("modalSettings").classList.remove("hidden"));
 
-  // Filter Evidence
   $("filterEvidenceSection").addEventListener("change", renderFilteredEvidence);
 
-  // Rebuild exports with chosen citation style
   $("btnRebuildExports").addEventListener("click", async () => {
     if (!state.currentProjectId) return;
+    const pid = state.currentProjectId;
     const st = $("selRebuildStyle").value;
     const btn = $("btnRebuildExports");
     btn.disabled = true;
     btn.textContent = "Đang chế bản...";
     try {
-      const res = await api(`/api/projects/${state.currentProjectId}/rebuild-exports?citation_style=${encodeURIComponent(st)}`, {
+      await ensureProjectRestoredIfColdStart(pid);
+      const res = await api(`/api/projects/${pid}/rebuild-exports?citation_style=${encodeURIComponent(st)}`, {
         method: "POST",
       });
-      state.bundle.project = res.project;
-      state.bundle.sections = res.sections;
-      renderWorkspace(true);
+      applyBundleUpdate(res, true);
       toast("Đã cập nhật chuẩn trích dẫn & tạo lại file Word/PDF!");
     } catch (e) {
       alert(e.message);
@@ -962,6 +1079,7 @@ function initEvents() {
 
   $("btnSaveSettings").addEventListener("click", async () => {
     const payload = collectSettingsPayload();
+    setCachedSettings(payload);
     await api("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -978,11 +1096,13 @@ function initEvents() {
     box.textContent = "Đang kiểm tra kết nối tới mô hình AI...";
     box.classList.remove("hidden");
     try {
+      const payload = collectSettingsPayload();
       const res = await api("/api/settings/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(collectSettingsPayload()),
+        body: JSON.stringify(payload),
       });
+      setCachedSettings(payload);
       box.classList.add("ok");
       box.textContent = `✓ Kết nối thành công (${res.provider} / ${res.model}): "${res.reply}"`;
     } catch (e) {

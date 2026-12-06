@@ -35,6 +35,34 @@ def _ensure_vietnamese_fonts() -> str:
     if _FONT_REGISTERED:
         return _FONT_FAMILY
 
+    bundled_fonts = Path(__file__).resolve().parent.parent / "fonts"
+    if (bundled_fonts / "Tinos-Regular.ttf").exists() and (bundled_fonts / "Tinos-Bold.ttf").exists():
+        family = "VN_Tinos"
+        pdfmetrics.registerFont(TTFont(family, str(bundled_fonts / "Tinos-Regular.ttf")))
+        pdfmetrics.registerFont(TTFont(f"{family}-Bold", str(bundled_fonts / "Tinos-Bold.ttf")))
+        pdfmetrics.registerFont(
+            TTFont(
+                f"{family}-Italic",
+                str(bundled_fonts / ("Tinos-Italic.ttf" if (bundled_fonts / "Tinos-Italic.ttf").exists() else "Tinos-Regular.ttf")),
+            )
+        )
+        pdfmetrics.registerFont(
+            TTFont(
+                f"{family}-BoldItalic",
+                str(bundled_fonts / ("Tinos-BoldItalic.ttf" if (bundled_fonts / "Tinos-BoldItalic.ttf").exists() else "Tinos-Bold.ttf")),
+            )
+        )
+        pdfmetrics.registerFontFamily(
+            family,
+            normal=family,
+            bold=f"{family}-Bold",
+            italic=f"{family}-Italic",
+            boldItalic=f"{family}-BoldItalic",
+        )
+        _FONT_REGISTERED = True
+        _FONT_FAMILY = family
+        return _FONT_FAMILY
+
     win_fonts = Path("C:/Windows/Fonts")
     candidates = [
         ("VN_Times", "times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"),

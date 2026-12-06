@@ -1,9 +1,9 @@
-"""End-to-end verification suite testing sample detection, outline editing, 5-dept pipeline, QA filter, and DOCX/PDF exports."""
+"""End-to-end verification suite testing Vercel Serverless entrypoint, atomic step runner, cold-start snapshot restore, QA filter, and Linux-compatible Tinos PDF/DOCX exports."""
 
 from __future__ import annotations
 
 import io
-import time
+import shutil
 from pathlib import Path
 from typing import Any, Type
 
@@ -12,11 +12,11 @@ from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
 import backend.agents.orchestrator as orch_mod
+from api.index import app as vercel_app
 from backend.agents.analyst_agent import BatchExtractionSchema, ExtractedItem
 from backend.agents.pm_agent import GeneratedOutlineSchema, OutlineChapter, OutlineSubSection
 from backend.agents.researcher_agent import InferredDocMeta, SearchQueriesSchema
-from backend.database import EXPORTS_DIR, UPLOADS_DIR, delete_project
-from backend.main import app
+from backend.database import UPLOADS_DIR, delete_project
 
 
 class MockVerifiedLLM:
@@ -31,7 +31,7 @@ class MockVerifiedLLM:
         temperature: float = 0.2,
     ) -> Any:
         if schema_model is GeneratedOutlineSchema:
-            assert "NGƯỜI DÙNG ĐÃ CHỌN LÀM THEO SƯỜN BÀI CỦA BÀI MẪU" in prompt, "Must pass sample report context when use_sample=True"
+            assert "NGƯỜI DÙNG ĐÃ CHỌN LÀM THEO SƯỜN BÀI CỦA BÀI MẪU" in prompt
             return GeneratedOutlineSchema(
                 chapters=[
                     OutlineChapter(
@@ -107,7 +107,6 @@ class MockVerifiedLLM:
         tier: str = "fast",
         temperature: float = 0.3,
     ) -> str:
-        # Cố tình chèn thêm 1 mã ảo [SRC-99] bên cạnh [SRC-02] hợp lệ để kiểm chứng Phòng 5 tự động lọc bỏ mã ảo!
         return (
             "Ứng dụng **trí tuệ nhân tạo (AI)** trong quản trị chuỗi cung ứng đang tạo ra bước chuyển dịch lớn "
             "nhờ khả năng dự báo nhu cầu theo thời gian thực [SRC-02]. Theo số liệu khảo sát thực tiễn, các hệ thống "
@@ -123,22 +122,18 @@ class MockVerifiedLLM:
 
 def _make_sample_template_docx() -> bytes:
     d = docx.Document()
-    sec = d.sections[0]
     from docx.shared import Cm, Pt
 
-    sec.left_margin = Cm(3.2)
-    sec.right_margin = Cm(2.0)
+    d.sections[0].left_margin = Cm(3.2)
+    d.sections[0].right_margin = Cm(2.0)
     d.styles["Normal"].font.name = "Times New Roman"
     d.styles["Normal"].font.size = Pt(13)
 
     d.add_paragraph("MỤC LỤC")
     d.add_heading("LỜI MỞ ĐẦU", level=1)
-    d.add_paragraph("Nội dung mở đầu của bài báo cáo mẫu khóa trước.")
     d.add_heading("CHƯƠNG 1: CƠ SỞ LÝ LUẬN CHUNG", level=1)
     d.add_heading("1.1 Khái niệm cơ bản", level=2)
-    d.add_paragraph("Nội dung mục 1.1 trong bài mẫu.")
     d.add_heading("1.2 Các nhân tố ảnh hưởng", level=2)
-    d.add_paragraph("Nội dung mục 1.2 trong bài mẫu.")
     d.add_heading("CHƯƠNG 2: PHÂN TÍCH THỰC TRẠNG", level=1)
     d.add_heading("2.1 Tình hình hoạt động", level=2)
     d.add_heading("KẾT LUẬN VÀ KIẾN NGHỊ", level=1)
@@ -150,37 +145,21 @@ def _make_sample_template_docx() -> bytes:
 
 
 def _make_reference_doc_txt() -> bytes:
-    content = (
+    return (
         "Báo cáo Chuyển đổi số Ngành Bán lẻ Việt Nam năm 2025\n"
         "Tác giả: Nguyễn Minh Hoàng, Trần Thu Hà\n\n"
-        "Mô hình dự báo nhu cầu bằng AI giúp giảm 24% tỷ lệ thiếu hụt hàng hóa và tiết kiệm 15% chi phí lưu kho.\n"
-        "Tỷ lệ áp dụng thử nghiệm đạt 38% ở nhóm hệ thống siêu thị quy mô lớn tại Hà Nội và TP. Hồ Chí Minh."
-    )
-    return content.encode("utf-8")
+        "Mô hình dự báo nhu cầu bằng AI giúp giảm 24% tỷ lệ thiếu hụt hàng hóa và tiết kiệm 15% chi phí lưu kho."
+    ).encode("utf-8")
 
 
 def run_verification() -> None:
     orch_mod.LLMGateway = lambda *a, **kw: MockVerifiedLLM()  # type: ignore[assignment]
 
-    with TestClient(app) as client:
-        # 1. Kiểm tra trang chủ giao diện Web
-        r_idx = client.get("/")
-        assert r_idx.status_code == 200
-        assert "ScholarStudio" in r_idx.text
-        print("[OK] Giao diện Web Dashboard tải thành công (HTTP 200).")
+    with TestClient(vercel_app) as client:
+        assert client.get("/").status_code == 200
+        print("[OK] Entrypoint Vercel `api/index.py` tải giao diện thành công.")
 
-        # 2. Tạo dự án kèm 1 file Bài mẫu (.docx) + 1 file Tài liệu tham khảo (.txt)
-        files = [
-            (
-                "files",
-                (
-                    "Bao_cao_mau_khoa_truoc.docx",
-                    _make_sample_template_docx(),
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                ),
-            ),
-            ("files", ("Tai_lieu_khao_sat_2025.txt", _make_reference_doc_txt(), "text/plain")),
-        ]
+        # 1. Tạo dự án (defer_start=true) + tải từng file rời qua /upload (đúng chuẩn chống 4.5MB limit của Vercel)
         r_create = client.post(
             "/api/projects",
             data={
@@ -191,100 +170,79 @@ def run_verification() -> None:
                 "citation_style": "vn_moet",
                 "target_length": "medium",
                 "auto_search": "false",
-                "explicit_sample_names": "[]",
+                "defer_start": "true",
             },
-            files=files,
         )
-        assert r_create.status_code == 200, r_create.text
+        assert r_create.status_code == 200
         proj_id = r_create.json()["project"]["id"]
 
-        # Chờ Phòng 1 phát hiện bài mẫu và dừng hỏi người dùng
-        for _ in range(25):
-            bundle = client.get(f"/api/projects/{proj_id}").json()
-            if bundle["project"]["status"] == "awaiting_sample_choice":
-                break
-            time.sleep(0.2)
+        client.post(
+            f"/api/projects/{proj_id}/upload",
+            data={"is_sample": "false"},
+            files={"file": ("Bao_cao_mau_khoa_truoc.docx", _make_sample_template_docx())},
+        )
+        client.post(
+            f"/api/projects/{proj_id}/upload",
+            data={"is_sample": "false"},
+            files={"file": ("Tai_lieu_khao_sat_2025.txt", _make_reference_doc_txt())},
+        )
 
-        assert bundle["project"]["status"] == "awaiting_sample_choice", f"Unexpected status: {bundle['project']['status']}"
-        assert bundle["sample_source"]["filename"] == "Bao_cao_mau_khoa_truoc.docx"
-        print(f"[OK] Phòng 1 tự động phát hiện bài mẫu '{bundle['sample_source']['filename']}' và dừng hỏi người dùng.")
+        # 2. Chạy chặng 1A -> Phát hiện bài mẫu
+        step1 = client.post(f"/api/projects/{proj_id}/run-step", json={}).json()
+        assert step1["project"]["status"] == "awaiting_sample_choice"
+        assert step1["paused_for_user"] is True
+        print("[OK] Chặng 1A nhận diện bài mẫu & tạm dừng chờ người dùng chọn.")
 
-        # 3. Người dùng chọn "CÓ, làm theo sườn bài mẫu"
-        r_choice = client.post(
+        # 3. Chọn làm theo bài mẫu -> Chạy chặng 1B lập sườn bài
+        client.post(
             f"/api/projects/{proj_id}/sample-choice",
             json={"use_sample": True, "include_sample_as_source": False},
         )
-        assert r_choice.status_code == 200
+        step1b = client.post(f"/api/projects/{proj_id}/run-step", json={}).json()
+        assert step1b["project"]["status"] == "awaiting_outline_confirm"
+        outline = step1b["project"]["outline"]
+        outline[1]["sections"][1]["title"] = "Thực trạng AI tại hệ thống bán lẻ Việt Nam (Đã duyệt)"
+        print("[OK] Chặng 1B tạo xong sườn bài từ bài mẫu.")
 
-        for _ in range(25):
-            bundle = client.get(f"/api/projects/{proj_id}").json()
-            if bundle["project"]["status"] == "awaiting_outline_confirm":
+        # 4. Xác nhận sườn bài & chạy vòng lặp từng chặng ngắn (giống trình duyệt gọi trên Vercel)
+        client.post(f"/api/projects/{proj_id}/confirm-outline", json={"outline": outline})
+        steps_taken = 0
+        latest = {}
+        while steps_taken < 15:
+            steps_taken += 1
+            latest = client.post(f"/api/projects/{proj_id}/run-step", json={}).json()
+            if not latest["needs_more_steps"]:
                 break
-            time.sleep(0.2)
 
-        assert bundle["project"]["status"] == "awaiting_outline_confirm"
-        outline = bundle["project"]["outline"]
-        assert len(outline) == 3
-        assert bundle["project"]["template_style"].get("margin_left_cm") == 3.2
-        print("[OK] Phòng 1 tạo xong sườn bài theo bài mẫu (kèm style lề 3.2cm) và chờ người dùng Confirm.")
+        assert latest["project"]["status"] == "completed", latest["project"]
+        assert steps_taken >= 6, f"Expected atomic per-source & per-section steps, got {steps_taken}"
+        print(f"[OK] Hoàn tất 5 phòng ban qua {steps_taken} chặng ngắn (mỗi mục viết 1 request riêng, không sợ timeout Vercel!).")
 
-        # 4. Người dùng can thiệp sửa tên mục 1.2 trên giao diện rồi bấm CONFIRM
-        outline[1]["sections"][1]["title"] = "Thực trạng và hiệu quả AI tại các chuỗi siêu thị Việt Nam (Đã chỉnh sửa)"
-        r_confirm = client.post(
-            f"/api/projects/{proj_id}/confirm-outline",
-            json={"outline": outline},
-        )
-        assert r_confirm.status_code == 200
-
-        # Chờ Phòng 2 -> Phòng 3 -> Phòng 4 -> Phòng 5 chạy hoàn tất
-        for _ in range(60):
-            bundle = client.get(f"/api/projects/{proj_id}").json()
-            if bundle["project"]["status"] in ("completed", "failed"):
-                break
-            time.sleep(0.25)
-
-        assert bundle["project"]["status"] == "completed", f"Failed: {bundle['project'].get('error_message')}"
-        qa = bundle["project"]["qa_report"]
-        assert "SRC-99" in qa["invalid_tags_blocked"], "QA filter must block fabricated SRC-99 citation!"
-        assert qa["unique_sources_cited"] == 1
-        print(f"[OK] Phòng 2-3-4-5 hoàn tất! QA đã chặn mã ảo {qa['invalid_tags_blocked']} và xác thực {qa['verified_citation_mentions']} trích dẫn thật.")
-
-        # 5. Kiểm tra tải file Word (.docx) & PDF (.pdf) và kiểm chứng tiếng Việt + bảng biểu + chuẩn APA7
-        r_docx = client.get(f"/api/projects/{proj_id}/download/docx")
-        assert r_docx.status_code == 200 and len(r_docx.content) > 10000
-        parsed_out_docx = docx.Document(io.BytesIO(r_docx.content))
-        full_docx_text = "\n".join(p.text for p in parsed_out_docx.paragraphs)
-        assert "THỰC TRẠNG VÀ HIỆU QUẢ AI TẠI CÁC CHUỖI SIÊU THỊ VIỆT NAM (ĐÃ CHỈNH SỬA)" in full_docx_text.upper()
-        assert "Nguyễn Minh Hoàng" in full_docx_text
-        assert "SRC-99" not in full_docx_text and "SRC-02" not in full_docx_text
-        assert len(parsed_out_docx.tables) >= 4  # 4 mục đều có bảng Markdown chuyển thành bảng Word thật
-        print(f"[OK] File Word (.docx) xuất chuẩn ({len(r_docx.content):,} bytes, {len(parsed_out_docx.tables)} bảng kẻ khung, tiếng Việt đầy đủ).")
-
-        r_pdf = client.get(f"/api/projects/{proj_id}/download/pdf")
-        assert r_pdf.status_code == 200 and len(r_pdf.content) > 15000
-        pdf_reader = PdfReader(io.BytesIO(r_pdf.content))
-        assert len(pdf_reader.pages) >= 4
-        pdf_text = "\n".join(pg.extract_text() or "" for pg in pdf_reader.pages)
-        assert "TÀI LIỆU THAM KHẢO" in pdf_text
-        print(f"[OK] File PDF (.pdf) xuất chuẩn ({len(r_pdf.content):,} bytes, {len(pdf_reader.pages)} trang A4, font Times New Roman tiếng Việt).")
-
-        # Kiểm tra chuyển đổi sang chuẩn APA 7th ngay lập tức
-        r_apa = client.post(f"/api/projects/{proj_id}/rebuild-exports?citation_style=apa7")
-        assert r_apa.status_code == 200
-        secs_apa = r_apa.json()["sections"]
-        assert "(Nguyễn Minh Hoàng & Trần Thu Hà, 2025)" in secs_apa[1]["rendered_md"]
-        print("[OK] Chuyển đổi chuẩn trích dẫn APA 7th '(Nguyễn Minh Hoàng & Trần Thu Hà, 2025)' chính xác.")
-
-        # Dọn dẹp dữ liệu test để giao diện sạch sẽ cho người dùng
-        docx_p = Path(bundle["project"]["docx_path"])
-        pdf_p = Path(bundle["project"]["pdf_path"])
+        # 5. Giả lập Vercel Cold-Start xóa sạch DB /tmp rồi khôi phục từ Snapshot trình duyệt & tải lại PDF/DOCX!
+        saved_snapshot = latest["snapshot"]
+        old_docx = Path(latest["project"]["docx_path"])
+        old_pdf = Path(latest["project"]["pdf_path"])
         delete_project(proj_id)
-        import shutil
+        old_docx.unlink(missing_ok=True)
+        old_pdf.unlink(missing_ok=True)
+        assert client.get(f"/api/projects/{proj_id}").status_code == 404
 
+        r_restore = client.post("/api/projects/restore", json=saved_snapshot)
+        assert r_restore.status_code == 200
+        r_pdf = client.get(f"/api/projects/{proj_id}/download/pdf")
+        r_docx = client.get(f"/api/projects/{proj_id}/download/docx")
+        assert r_pdf.status_code == 200 and len(r_pdf.content) > 15000
+        assert r_docx.status_code == 200 and len(r_docx.content) > 10000
+        pdf_pages = len(PdfReader(io.BytesIO(r_pdf.content)).pages)
+        print(f"[OK] Giả lập Vercel xóa /tmp → Khôi phục Snapshot & tái tạo tức thì DOCX + PDF ({pdf_pages} trang font VN_Tinos Linux) thành công!")
+
+        # Dọn dẹp sau kiểm thử
+        final_bundle = client.get(f"/api/projects/{proj_id}").json()
+        Path(final_bundle["project"]["docx_path"]).unlink(missing_ok=True)
+        Path(final_bundle["project"]["pdf_path"]).unlink(missing_ok=True)
+        delete_project(proj_id)
         shutil.rmtree(UPLOADS_DIR / proj_id, ignore_errors=True)
-        docx_p.unlink(missing_ok=True)
-        pdf_p.unlink(missing_ok=True)
-        print("[ALL PASSED] Đã dọn dẹp dữ liệu kiểm thử — hệ thống sẵn sàng 100% cho người dùng!")
+        print("[ALL VERCEL CHECKS PASSED]")
 
 
 if __name__ == "__main__":

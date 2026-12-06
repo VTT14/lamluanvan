@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+IS_SERVERLESS = bool(
+    os.environ.get("VERCEL")
+    or os.environ.get("VERCEL_ENV")
+    or os.environ.get("AWS_LAMBDA_FUNCTION_NAME")
+)
+DATA_DIR = (Path(tempfile.gettempdir()) / "scholarstudio_data") if IS_SERVERLESS else (BASE_DIR / "data")
 UPLOADS_DIR = DATA_DIR / "uploads"
 EXPORTS_DIR = DATA_DIR / "exports"
 DB_PATH = DATA_DIR / "company.db"
@@ -631,3 +638,186 @@ def update_section_by_key(project_id: str, section_key: str, **fields: Any) -> N
             conn.commit()
         finally:
             conn.close()
+
+
+def export_project_snapshot(project_id: str) -> Optional[dict[str, Any]]:
+    """Exports full project state so browser localStorage can guard against serverless /tmp resets."""
+    proj = get_project(project_id)
+    if not proj:
+        return None
+    sources = list_sources(project_id, include_pages=True)
+    # Trim ultra-large page arrays per source when snapshotting to browser storage
+    compact_sources = []
+    for s in sources:
+        sc = dict(s)
+        pages = sc.get("pages") or []
+        sc["pages"] = [{"page": p.get("page", 1), "text": str(p.get("text", ""))[:3500]} for p in pages[:15]]
+        compact_sources.append(sc)
+    return {
+        "project": proj,
+        "sources": compact_sources,
+        "sections": list_sections(project_id),
+        "evidence": list_evidence_cards(project_id),
+        "logs": get_logs(project_id, after_id=0)[-80:],
+    }
+
+
+def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Re-hydrates a project into SQLite if a Vercel serverless instance cold-started."""
+    proj = snapshot.get("project")
+    if not proj or not proj.get("id"):
+        return None
+    pid = str(proj["id"])
+    existing = get_project(pid)
+    if existing:
+        return existing
+
+    ts = now_iso()
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO projects (
+                    id, title, doc_type, description, author_name, institution,
+                    citation_style, target_length, auto_search, status,
+                    current_department, detected_sample_source_id, use_sample_outline,
+                    include_sample_as_source, template_style_json, outline_json,
+                    bibliography_json, qa_report_json, docx_path, pdf_path,
+                    error_message, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
+                """,
+                (
+                    pid,
+                    proj.get("title", "Dự án khôi phục"),
+                    proj.get("doc_type", "thesis"),
+                    proj.get("description", ""),
+                    proj.get("author_name", ""),
+                    proj.get("institution", ""),
+                    proj.get("citation_style", "vn_moet"),
+                    proj.get("target_length", "medium"),
+                    1 if proj.get("auto_search", True) else 0,
+                    proj.get("status", "created"),
+                    int(proj.get("current_department", 1)),
+                    proj.get("detected_sample_source_id"),
+                    (1 if proj["use_sample_outline"] else 0) if proj.get("use_sample_outline") is not None else None,
+                    1 if proj.get("include_sample_as_source", False) else 0,
+                    json.dumps(proj.get("template_style") or {}, ensure_ascii=False),
+                    json.dumps(proj.get("outline") or [], ensure_ascii=False),
+                    json.dumps(proj.get("bibliography") or [], ensure_ascii=False),
+                    json.dumps(proj.get("qa_report") or {}, ensure_ascii=False),
+                    proj.get("error_message", ""),
+                    proj.get("created_at") or ts,
+                    ts,
+                ),
+            )
+
+            id_remap: dict[int, int] = {}
+            for s in snapshot.get("sources") or []:
+                old_id = s.get("id")
+                cur = conn.execute(
+                    """
+                    INSERT INTO sources (
+                        project_id, cite_key, source_type, filename, file_path,
+                        title, authors_json, year, venue, doi, url, abstract,
+                        is_sample_candidate, sample_reason, headings_json,
+                        pages_json, style_meta_json, include_in_references, created_at
+                    ) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        pid,
+                        s.get("cite_key", "SRC-01"),
+                        s.get("source_type", "uploaded_file"),
+                        s.get("filename", ""),
+                        s.get("title", ""),
+                        json.dumps(s.get("authors") or [], ensure_ascii=False),
+                        str(s.get("year") or ""),
+                        s.get("venue", ""),
+                        s.get("doi", ""),
+                        s.get("url", ""),
+                        s.get("abstract", ""),
+                        1 if s.get("is_sample_candidate") else 0,
+                        s.get("sample_reason", ""),
+                        json.dumps(s.get("headings") or [], ensure_ascii=False),
+                        json.dumps(s.get("pages") or [], ensure_ascii=False),
+                        json.dumps(s.get("style_meta") or {}, ensure_ascii=False),
+                        1 if s.get("include_in_references", True) else 0,
+                        s.get("created_at") or ts,
+                    ),
+                )
+                if old_id is not None and cur.lastrowid is not None:
+                    id_remap[int(old_id)] = int(cur.lastrowid)
+
+            old_sample_id = proj.get("detected_sample_source_id")
+            if old_sample_id and int(old_sample_id) in id_remap:
+                conn.execute(
+                    "UPDATE projects SET detected_sample_source_id = ? WHERE id = ?",
+                    (id_remap[int(old_sample_id)], pid),
+                )
+
+            for sec in snapshot.get("sections") or []:
+                conn.execute(
+                    """
+                    INSERT INTO sections (
+                        project_id, section_key, chapter_number, chapter_title,
+                        section_title, level, order_index, notes, word_target,
+                        content_md, rendered_md, word_count, status, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        pid,
+                        sec.get("section_key", "1.1"),
+                        sec.get("chapter_number", ""),
+                        sec.get("chapter_title", ""),
+                        sec.get("section_title", ""),
+                        int(sec.get("level", 2)),
+                        int(sec.get("order_index", 0)),
+                        sec.get("notes", ""),
+                        int(sec.get("word_target", 450)),
+                        sec.get("content_md", ""),
+                        sec.get("rendered_md", ""),
+                        int(sec.get("word_count", 0)),
+                        sec.get("status", "pending"),
+                        sec.get("updated_at") or ts,
+                    ),
+                )
+
+            for ev in snapshot.get("evidence") or []:
+                conn.execute(
+                    """
+                    INSERT INTO evidence_cards (
+                        project_id, section_key, cite_key, page_ref, claim, quote, data_points, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        pid,
+                        ev.get("section_key", ""),
+                        ev.get("cite_key", ""),
+                        ev.get("page_ref", ""),
+                        ev.get("claim", ""),
+                        ev.get("quote", ""),
+                        ev.get("data_points", ""),
+                        ev.get("created_at") or ts,
+                    ),
+                )
+
+            for lg in snapshot.get("logs") or []:
+                conn.execute(
+                    """
+                    INSERT INTO agent_logs (project_id, department, agent_name, level, message, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        pid,
+                        int(lg.get("department", 1)),
+                        lg.get("agent_name", "Hệ thống"),
+                        lg.get("level", "info"),
+                        lg.get("message", ""),
+                        lg.get("created_at") or ts,
+                    ),
+                )
+
+            conn.commit()
+        finally:
+            conn.close()
+    return get_project(pid)
