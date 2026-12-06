@@ -1,0 +1,24 @@
+[project]
+name = "ai-report-company"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "google-genai>=3.2.0",
+    "httpx>=0.27.0",
+    "openai>=1.50.0",
+    "pydantic>=2.9.0",
+    "pypdf>=5.0.0",
+    "python-docx>=1.1.2",
+    "python-multipart>=0.0.12",
+    "reportlab>=4.2.0",
+    "uvicorn[standard]>=0.32.0",
+]
+
+[project.scripts]
+ai-report-company = "ai_report_company:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"

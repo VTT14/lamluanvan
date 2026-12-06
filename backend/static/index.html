@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScholarStudio AI — Công ty AI Viết Báo Cáo & Luận Văn</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">🏛️</div>
+        <div>
+          <div class="brand-title">ScholarStudio</div>
+          <div class="brand-sub">Công ty AI Báo cáo & Luận văn</div>
+        </div>
+      </div>
+
+      <button id="btnNewProject" class="btn btn-primary btn-full">
+        <span>＋</span> Dự án Báo cáo / Luận văn mới
+      </button>
+
+      <div class="sidebar-section-label">DỰ ÁN CỦA BẠN</div>
+      <div id="projectList" class="project-list"></div>
+
+      <div class="sidebar-footer">
+        <button id="btnOpenSettings" class="btn btn-ghost btn-full">
+          <span>⚙️</span> Cài đặt Nguồn AI
+          <span id="providerBadge" class="badge badge-blue">Gemini</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <main class="main-area">
+      <!-- VIEW 1: CREATE NEW PROJECT -->
+      <section id="viewCreate" class="view-container">
+        <div class="page-header">
+          <div>
+            <h1>Khởi tạo Dự án Báo cáo / Luận văn mới</h1>
+            <p class="subtitle">Giao đề tài và tài liệu cho 5 phòng ban AI tự động nghiên cứu, lập đề cương, viết chuyên sâu và chế bản Word/PDF.</p>
+          </div>
+        </div>
+
+        <form id="formCreateProject" class="card create-form">
+          <div class="form-grid-2">
+            <div class="form-group span-2">
+              <label for="inpTitle">Tên đề tài / Chủ đề báo cáo, luận văn <span class="req">*</span></label>
+              <input id="inpTitle" name="title" type="text" required placeholder="Ví dụ: Ứng dụng Trí tuệ nhân tạo trong quản trị chuỗi cung ứng tại các doanh nghiệp bán lẻ Việt Nam" />
+            </div>
+
+            <div class="form-group">
+              <label for="inpDocType">Loại văn bản</label>
+              <select id="inpDocType" name="doc_type">
+                <option value="thesis">Luận văn / Tiểu luận học thuật</option>
+                <option value="research_report">Báo cáo nghiên cứu khoa học / Tổng quan tài liệu</option>
+                <option value="business_report">Báo cáo phân tích chuyên đề / Doanh nghiệp</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="inpLength">Quy mô độ dài mục tiêu</label>
+              <select id="inpLength" name="target_length">
+                <option value="short">Ngắn gọn (~2.000 – 3.500 từ)</option>
+                <option value="medium" selected>Tiêu chuẩn (~4.500 – 7.000 từ)</option>
+                <option value="long">Chuyên sâu / Luận văn (~8.000 – 12.000 từ)</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="inpCitation">Chuẩn trích dẫn & Tài liệu tham khảo</label>
+              <select id="inpCitation" name="citation_style">
+                <option value="vn_moet" selected>Chuẩn Bộ GD&ĐT Việt Nam ([1], Tiếng Việt xếp trước)</option>
+                <option value="apa7">APA 7th Edition ((Tác giả, Năm))</option>
+                <option value="ieee">IEEE ([1], đánh số theo thứ tự xuất hiện)</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="inpAuthor">Tên người thực hiện (in trên trang bìa, tùy chọn)</label>
+              <input id="inpAuthor" name="author_name" type="text" placeholder="Ví dụ: Nguyễn Văn A" />
+            </div>
+
+            <div class="form-group span-2">
+              <label for="inpInstitution">Trường / Cơ quan chủ quản (hiển thị đầu trang bìa, tùy chọn)</label>
+              <input id="inpInstitution" name="institution" type="text" placeholder="Ví dụ: TRƯỜNG ĐẠI HỌC KINH TẾ — KHOA QUẢN TRỊ KINH DOANH" />
+            </div>
+
+            <div class="form-group span-2">
+              <label for="inpDesc">Yêu cầu chi tiết / Câu hỏi nghiên cứu / Phạm vi số liệu</label>
+              <textarea id="inpDesc" name="description" rows="3" placeholder="Ghi rõ trọng tâm bạn muốn nhấn mạnh (ví dụ: tập trung giai đoạn 2022-2026, có bảng so sánh ưu nhược điểm, đề xuất giải pháp thực tiễn...)."></textarea>
+            </div>
+
+            <div class="form-group span-2">
+              <label class="checkbox-row">
+                <input id="inpAutoSearch" type="checkbox" checked />
+                <span><strong>Phòng Thu thập tự tìm thêm bài báo khoa học</strong> trên OpenAlex & arXiv để bổ sung nguồn tham khảo uy tín (kết hợp cùng file bạn tải lên)</span>
+              </label>
+            </div>
+
+            <div class="form-group span-2">
+              <label>Tải tài liệu đầu vào & Bài báo cáo mẫu (PDF, Word .docx, TXT, Markdown)</label>
+              <div id="dropZone" class="dropzone">
+                <input id="inpFiles" type="file" multiple accept=".pdf,.docx,.txt,.md" hidden />
+                <div class="dropzone-icon">📂</div>
+                <div class="dropzone-title">Kéo thả các file tài liệu vào đây hoặc <span class="link-highlight">Bấm để chọn file</span></div>
+                <div class="dropzone-hint">Mẹo: Nếu trong các file gửi lên có sẵn 1 bài báo cáo/luận văn mẫu, hệ thống sẽ tự động nhận diện và hỏi bạn có muốn làm theo sườn bài mẫu đó không (hoặc bạn có thể tích chọn "Đây là bài mẫu" bên dưới).</div>
+              </div>
+              <div id="selectedFilesList" class="selected-files-list"></div>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button id="btnSubmitCreate" type="submit" class="btn btn-primary btn-lg">
+              🚀 Giao việc cho Công ty AI
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- VIEW 2: PROJECT WORKSPACE -->
+      <section id="viewWorkspace" class="view-container hidden">
+        <div class="workspace-header">
+          <div>
+            <div class="breadcrumb-row">
+              <span id="wsDocType" class="badge badge-slate">Luận văn</span>
+              <span id="wsCitationBadge" class="badge badge-blue">APA 7</span>
+              <span id="wsStatusBadge" class="badge badge-amber">Đang xử lý</span>
+            </div>
+            <h1 id="wsTitle" class="ws-title">Tên dự án</h1>
+          </div>
+          <div class="ws-header-actions">
+            <button id="btnRetryProject" class="btn btn-amber hidden">🔄 Chạy tiếp từ bước dừng</button>
+            <a id="btnHeaderDocx" href="#" class="btn btn-outline hidden" target="_blank">📥 Tải Word (.docx)</a>
+            <a id="btnHeaderPdf" href="#" class="btn btn-primary hidden" target="_blank">📄 Tải PDF (.pdf)</a>
+          </div>
+        </div>
+
+        <!-- 5 DEPARTMENTS PIPELINE -->
+        <div id="deptPipeline" class="dept-grid">
+          <div class="dept-card" data-dept="1">
+            <div class="dept-num">Phòng 1</div>
+            <div class="dept-name">Quản lý & Đề cương</div>
+            <div class="dept-role">Nhận diện bài mẫu & Sườn bài</div>
+            <div class="dept-state">Chờ chạy</div>
+          </div>
+          <div class="dept-card" data-dept="2">
+            <div class="dept-num">Phòng 2</div>
+            <div class="dept-name">Thu thập Tài liệu</div>
+            <div class="dept-role">Đọc file & Tìm bài báo quốc tế</div>
+            <div class="dept-state">Chờ lượt</div>
+          </div>
+          <div class="dept-card" data-dept="3">
+            <div class="dept-num">Phòng 3</div>
+            <div class="dept-name">Đọc hiểu & Phân tích</div>
+            <div class="dept-role">Bóc tách thẻ bằng chứng & trang</div>
+            <div class="dept-state">Chờ lượt</div>
+          </div>
+          <div class="dept-card" data-dept="4">
+            <div class="dept-num">Phòng 4</div>
+            <div class="dept-name">Biên tập Nội dung</div>
+            <div class="dept-role">Viết từng mục nhỏ & Tổng hợp</div>
+            <div class="dept-state">Chờ lượt</div>
+          </div>
+          <div class="dept-card" data-dept="5">
+            <div class="dept-num">Phòng 5</div>
+            <div class="dept-name">Kiểm duyệt & Chế bản</div>
+            <div class="dept-role">Đối chiếu trích dẫn & Xuất file</div>
+            <div class="dept-state">Chờ lượt</div>
+          </div>
+        </div>
+
+        <!-- ERROR BANNER -->
+        <div id="wsErrorBanner" class="alert alert-error hidden">
+          <div>
+            <strong>⚠️ Quá trình tạm dừng:</strong>
+            <span id="wsErrorText"></span>
+          </div>
+          <div class="alert-actions">
+            <button id="btnErrorSettings" class="btn btn-outline btn-sm">⚙️ Kiểm tra Cài đặt AI</button>
+            <button id="btnErrorRetry" class="btn btn-primary btn-sm">🔄 Thử lại ngay</button>
+          </div>
+        </div>
+
+        <!-- CHECKPOINT 1: SAMPLE REPORT QUESTION -->
+        <div id="sampleChoiceCard" class="card sample-choice-card hidden">
+          <div class="sample-badge">✨ PHÒNG QUẢN LÝ PHÁT HIỆN BÀI BÁO CÁO MẪU</div>
+          <h2>Bạn có muốn làm theo sườn bài của bài mẫu có sẵn không?</h2>
+          <p id="sampleReasonText" class="sample-desc"></p>
+          <div id="sampleHeadingsPreview" class="sample-headings-box"></div>
+          <label class="checkbox-row sample-ref-toggle">
+            <input id="chkIncludeSampleRef" type="checkbox" />
+            <span>Đồng thời sử dụng nội dung bên trong bài mẫu này làm nguồn tài liệu tham khảo (chỉ bật nếu bài mẫu có cùng chủ đề nghiên cứu)</span>
+          </label>
+          <div class="sample-actions">
+            <button id="btnSampleYes" class="btn btn-primary btn-lg">
+              ✅ Có, lập sườn bài theo cấu trúc Bài mẫu này
+            </button>
+            <button id="btnSampleNo" class="btn btn-outline btn-lg">
+              ✨ Không, để AI tự đề xuất sườn bài chuẩn mới
+            </button>
+          </div>
+        </div>
+
+        <!-- TABS NAVIGATION -->
+        <div class="tabs-bar">
+          <button class="tab-btn active" data-tab="tabOutline">📋 Sườn bài & Điều hành</button>
+          <button class="tab-btn" data-tab="tabSources">📚 Kho Tài liệu & Thẻ Bằng chứng <span id="badgeEvidenceCount" class="pill-count">0</span></button>
+          <button class="tab-btn" data-tab="tabManuscript">📝 Bản thảo & Xuất Word/PDF <span id="badgeWordCount" class="pill-count">0 từ</span></button>
+        </div>
+
+        <!-- TAB 1: OUTLINE EDITOR & LIVE LOGS -->
+        <div id="tabOutline" class="tab-panel">
+          <div class="split-outline-logs">
+            <div class="card outline-panel">
+              <div class="panel-header">
+                <div>
+                  <h3>Sườn bài (Đề cương chi tiết)</h3>
+                  <p class="muted-sm">Bạn có thể tự do sửa tên chương/mục, ghi chú định hướng, thêm/xóa mục trước khi bấm Xác nhận.</p>
+                </div>
+                <div class="outline-top-btns">
+                  <button id="btnAddChapter" class="btn btn-outline btn-sm">＋ Thêm Chương / Phần</button>
+                  <button id="btnSaveOutlineDraft" class="btn btn-outline btn-sm">💾 Lưu chỉnh sửa</button>
+                </div>
+              </div>
+
+              <!-- AI Refine Bar -->
+              <div class="ai-refine-bar">
+                <input id="inpOutlineFeedback" type="text" placeholder="Nhờ AI sửa nhanh sườn bài (VD: Thêm 1 mục phân tích rủi ro pháp lý ở Chương 2)..." />
+                <button id="btnRefineOutlineAI" class="btn btn-secondary btn-sm">✨ AI Chỉnh lại</button>
+              </div>
+
+              <div id="outlineEditorContainer" class="outline-editor-container">
+                <div class="empty-hint">Phòng Quản lý đang phân tích và chuẩn bị sườn bài...</div>
+              </div>
+
+              <div id="confirmOutlineFooter" class="confirm-outline-footer hidden">
+                <div class="confirm-note">
+                  <strong>Sẵn sàng triển khai?</strong> Sau khi bạn bấm Xác nhận, các Phòng 2 → 3 → 4 → 5 sẽ tự động tìm tài liệu, đọc sâu, viết từng mục và xuất Word/PDF.
+                </div>
+                <button id="btnConfirmOutline" class="btn btn-success btn-lg">
+                  ✅ Xác nhận Sườn bài & Bắt đầu Viết Báo cáo
+                </button>
+              </div>
+            </div>
+
+            <!-- LIVE LOGS -->
+            <div class="card logs-panel">
+              <div class="panel-header">
+                <h3>📡 Nhật ký Hoạt động 5 Phòng ban</h3>
+                <span id="liveIndicator" class="live-dot hidden">● Đang làm việc</span>
+              </div>
+              <div id="logsContainer" class="logs-stream"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: SOURCES & EVIDENCE CARDS -->
+        <div id="tabSources" class="tab-panel hidden">
+          <div class="split-sources">
+            <div class="card">
+              <div class="panel-header">
+                <h3>Kho Tài liệu Tham khảo (<span id="sourcesCountLabel">0</span>)</h3>
+              </div>
+              <div id="sourcesListContainer" class="sources-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="panel-header">
+                <h3>Thẻ Bằng chứng & Dữ liệu đã bóc tách</h3>
+                <select id="filterEvidenceSection" class="select-sm">
+                  <option value="">Tất cả các mục</option>
+                </select>
+              </div>
+              <div id="evidenceCardsContainer" class="evidence-grid"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: MANUSCRIPT PREVIEW, EDIT & EXPORT -->
+        <div id="tabManuscript" class="tab-panel hidden">
+          <div class="card export-toolbar">
+            <div class="qa-metrics" id="qaMetricsBox">
+              <div class="metric-item"><span class="metric-lbl">Tổng độ dài:</span> <strong id="mTotalWords">0 từ</strong></div>
+              <div class="metric-item"><span class="metric-lbl">Trích dẫn đã kiểm chứng:</span> <strong id="mVerifiedCites">0</strong></div>
+              <div class="metric-item"><span class="metric-lbl">Tài liệu tham khảo:</span> <strong id="mBibCount">0 nguồn</strong></div>
+            </div>
+            <div class="export-actions">
+              <select id="selRebuildStyle" class="select-sm" title="Đổi chuẩn trích dẫn ngay lập tức">
+                <option value="vn_moet">Chuẩn Bộ GD&ĐT VN</option>
+                <option value="apa7">Chuẩn APA 7th</option>
+                <option value="ieee">Chuẩn IEEE</option>
+              </select>
+              <button id="btnRebuildExports" class="btn btn-outline btn-sm">🔄 Chế bản lại</button>
+              <a id="btnDownloadDocx" href="#" class="btn btn-outline" target="_blank">📥 Xuất Word (.docx)</a>
+              <a id="btnDownloadPdf" href="#" class="btn btn-primary" target="_blank">📄 Xuất PDF (.pdf)</a>
+            </div>
+          </div>
+
+          <div id="manuscriptPaper" class="manuscript-paper">
+            <div class="empty-hint">Bản thảo sẽ xuất hiện trực tiếp tại đây ngay khi Phòng Biên tập (Phòng 4) bắt đầu viết từng mục...</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- SETTINGS MODAL -->
+  <div id="modalSettings" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>⚙️ Cấu hình Nguồn Trí tuệ Nhân tạo (AI)</h2>
+        <button id="btnCloseSettings" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="setProvider">Chọn nhà cung cấp AI cho các phòng ban</label>
+          <select id="setProvider">
+            <option value="gemini">Google Gemini API (Khuyên dùng — Đọc PDF dài 1M token tốt & chi phí thấp)</option>
+            <option value="openai">OpenAI / Compatible API (GPT-4o, DeepSeek, OpenRouter...)</option>
+            <option value="ollama">Ollama Local (Chạy mô hình Offline miễn phí trên máy cá nhân)</option>
+          </select>
+        </div>
+
+        <!-- Gemini Config -->
+        <div id="cfgGemini" class="provider-box">
+          <div class="form-group">
+            <label for="setGeminiKey">Gemini API Key (chuẩn AQ.... hoặc AIzaSy...)</label>
+            <input id="setGeminiKey" type="password" placeholder="AQ.... hoặc AIzaSy..." />
+            <small id="envGeminiHint" class="hint-green hidden">✓ Đã phát hiện khóa GEMINI_API_KEY trong biến môi trường hệ thống (để trống ô này vẫn dùng được).</small>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="setGeminiFast">Model Đọc tài liệu & Đề cương (Nhanh)</label>
+              <input id="setGeminiFast" type="text" value="gemini-3.5-flash-lite" />
+            </div>
+            <div class="form-group">
+              <label for="setGeminiDeep">Model Viết chuyên sâu & Biên tập</label>
+              <input id="setGeminiDeep" type="text" value="gemini-3.5-flash-lite" />
+            </div>
+          </div>
+        </div>
+
+        <!-- OpenAI Config -->
+        <div id="cfgOpenAI" class="provider-box hidden">
+          <div class="form-group">
+            <label for="setOpenAIKey">OpenAI / Compatible API Key</label>
+            <input id="setOpenAIKey" type="password" placeholder="sk-..." />
+          </div>
+          <div class="form-group">
+            <label for="setOpenAIBase">Base URL</label>
+            <input id="setOpenAIBase" type="text" value="https://api.openai.com/v1" />
+          </div>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="setOpenAIFast">Model Nhanh (Đọc lọc)</label>
+              <input id="setOpenAIFast" type="text" value="gpt-4o-mini" />
+            </div>
+            <div class="form-group">
+              <label for="setOpenAIDeep">Model Viết chuyên sâu</label>
+              <input id="setOpenAIDeep" type="text" value="gpt-4o" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Ollama Config -->
+        <div id="cfgOllama" class="provider-box hidden">
+          <div class="form-group">
+            <label for="setOllamaBase">Địa chỉ máy chủ Ollama</label>
+            <input id="setOllamaBase" type="text" value="http://localhost:11434/v1" />
+          </div>
+          <div class="form-group">
+            <label for="setOllamaModel">Tên Model đã tải trong Ollama</label>
+            <input id="setOllamaModel" type="text" value="qwen2.5:14b" />
+          </div>
+        </div>
+
+        <div id="testResultBox" class="test-result hidden"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btnTestAI" type="button" class="btn btn-outline">🔌 Kiểm tra kết nối</button>
+        <button id="btnSaveSettings" type="button" class="btn btn-primary">💾 Lưu cài đặt</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
