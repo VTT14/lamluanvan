@@ -543,35 +543,51 @@
       </div>
       <div class="modal-body">
         <input id="setProvider" type="hidden" value="gemini" />
-        <div class="provider-cards-grid">
+        <div class="provider-cards-grid provider-cards-7">
           <button type="button" class="provider-card active" data-provider="gemini">
-            <div class="pc-head">
-              <span class="pc-icon">✨</span>
-              <span class="badge badge-blue">Khuyên dùng</span>
-            </div>
+            <div class="pc-head"><span class="pc-icon">✨</span><span class="badge badge-blue">Khuyên dùng</span></div>
             <div class="pc-name">Google Gemini</div>
-            <div class="pc-desc">Đọc PDF dài 1M token, phản hồi nhanh, có gói miễn phí</div>
+            <div class="pc-desc">1M token, có gói Free</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="openai">
-            <div class="pc-head">
-              <span class="pc-icon">🤖</span>
-              <span class="badge badge-slate">Đa chuẩn</span>
-            </div>
-            <div class="pc-name">OpenAI / Compatible</div>
-            <div class="pc-desc">Hỗ trợ GPT-4o, DeepSeek, OpenRouter, Groq...</div>
+            <div class="pc-head"><span class="pc-icon">🤖</span><span class="badge badge-slate">GPT-4.1/4o</span></div>
+            <div class="pc-name">OpenAI</div>
+            <div class="pc-desc">ChatGPT & Custom URL</div>
+          </button>
+
+          <button type="button" class="provider-card" data-provider="claude">
+            <div class="pc-head"><span class="pc-icon">🧠</span><span class="badge badge-blue">Văn hay</span></div>
+            <div class="pc-name">Anthropic Claude</div>
+            <div class="pc-desc">Sonnet 4.5 / 3.7 / Haiku</div>
+          </button>
+
+          <button type="button" class="provider-card" data-provider="deepseek">
+            <div class="pc-head"><span class="pc-icon">🐋</span><span class="badge badge-green">Siêu rẻ</span></div>
+            <div class="pc-name">DeepSeek</div>
+            <div class="pc-desc">DeepSeek V3 & R1</div>
+          </button>
+
+          <button type="button" class="provider-card" data-provider="groq">
+            <div class="pc-head"><span class="pc-icon">⚡</span><span class="badge badge-green">Free nhanh</span></div>
+            <div class="pc-name">Groq Cloud</div>
+            <div class="pc-desc">Llama 3.3 70B siêu tốc</div>
+          </button>
+
+          <button type="button" class="provider-card" data-provider="openrouter">
+            <div class="pc-head"><span class="pc-icon">🌐</span><span class="badge badge-amber">Đa hãng</span></div>
+            <div class="pc-name">OpenRouter</div>
+            <div class="pc-desc">1 Key dùng 200+ model</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="ollama">
-            <div class="pc-head">
-              <span class="pc-icon">💻</span>
-              <span class="badge badge-green">Offline</span>
-            </div>
+            <div class="pc-head"><span class="pc-icon">💻</span><span class="badge badge-slate">Offline</span></div>
             <div class="pc-name">Ollama Local</div>
-            <div class="pc-desc">Chạy mô hình trực tiếp trên máy cá nhân, bảo mật 100%</div>
+            <div class="pc-desc">Chạy trực tiếp trên máy</div>
           </button>
         </div>
 
+        <!-- GEMINI -->
         <div id="cfgGemini" class="provider-box">
           <div class="form-group">
             <div class="label-row">
@@ -602,9 +618,13 @@
           </datalist>
         </div>
 
+        <!-- OPENAI -->
         <div id="cfgOpenAI" class="provider-box hidden">
           <div class="form-group">
-            <label for="setOpenAIKey">OpenAI / Compatible API Key</label>
+            <div class="label-row">
+              <label for="setOpenAIKey">OpenAI API Key</label>
+              <a href="https://platform.openai.com/api-keys" target="_blank" class="api-help-link">Lấy Key OpenAI ↗</a>
+            </div>
             <div class="secret-input-wrap">
               <input id="setOpenAIKey" type="password" placeholder="sk-..." autocomplete="off" />
               <button type="button" class="btn-eye" data-toggle-secret="setOpenAIKey" title="Hiện / Ẩn khóa API">👁️</button>
@@ -617,15 +637,140 @@
           <div class="form-grid-2">
             <div class="form-group">
               <label for="setOpenAIFast">Model Nhanh (Phòng 1–3)</label>
-              <input id="setOpenAIFast" type="text" value="gpt-4o-mini" />
+              <input id="setOpenAIFast" type="text" list="openaiModelPresets" value="gpt-4o-mini" />
             </div>
             <div class="form-group">
               <label for="setOpenAIDeep">Model Viết sâu (Phòng 4–5)</label>
-              <input id="setOpenAIDeep" type="text" value="gpt-4o" />
+              <input id="setOpenAIDeep" type="text" list="openaiModelPresets" value="gpt-4o" />
             </div>
           </div>
+          <datalist id="openaiModelPresets">
+            <option value="gpt-4o-mini">Nhanh & tiết kiệm</option>
+            <option value="gpt-4o">Cân bằng, tiếng Việt tốt</option>
+            <option value="gpt-4.1-mini">Thế hệ 4.1 nhanh</option>
+            <option value="gpt-4.1">Thế hệ 4.1 chuyên sâu</option>
+            <option value="o4-mini">Suy luận logic</option>
+          </datalist>
         </div>
 
+        <!-- CLAUDE -->
+        <div id="cfgClaude" class="provider-box hidden">
+          <div class="form-group">
+            <div class="label-row">
+              <label for="setClaudeKey">Anthropic Claude API Key</label>
+              <a href="https://console.anthropic.com/settings/keys" target="_blank" class="api-help-link">Lấy Key Anthropic ↗</a>
+            </div>
+            <div class="secret-input-wrap">
+              <input id="setClaudeKey" type="password" placeholder="sk-ant-..." autocomplete="off" />
+              <button type="button" class="btn-eye" data-toggle-secret="setClaudeKey" title="Hiện / Ẩn khóa API">👁️</button>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="setClaudeFast">Model Đọc tài liệu (Phòng 1–3)</label>
+              <input id="setClaudeFast" type="text" list="claudeModelPresets" value="claude-3-5-haiku-latest" />
+            </div>
+            <div class="form-group">
+              <label for="setClaudeDeep">Model Viết luận văn (Phòng 4–5)</label>
+              <input id="setClaudeDeep" type="text" list="claudeModelPresets" value="claude-sonnet-4-5" />
+            </div>
+          </div>
+          <datalist id="claudeModelPresets">
+            <option value="claude-sonnet-4-5">Viết học thuật tự nhiên hàng đầu</option>
+            <option value="claude-3-7-sonnet-latest">Sonnet 3.7 cân bằng</option>
+            <option value="claude-3-5-haiku-latest">Haiku nhanh & rẻ</option>
+          </datalist>
+        </div>
+
+        <!-- DEEPSEEK -->
+        <div id="cfgDeepSeek" class="provider-box hidden">
+          <div class="form-group">
+            <div class="label-row">
+              <label for="setDeepSeekKey">DeepSeek API Key</label>
+              <a href="https://platform.deepseek.com/api_keys" target="_blank" class="api-help-link">Lấy Key DeepSeek ↗</a>
+            </div>
+            <div class="secret-input-wrap">
+              <input id="setDeepSeekKey" type="password" placeholder="sk-..." autocomplete="off" />
+              <button type="button" class="btn-eye" data-toggle-secret="setDeepSeekKey" title="Hiện / Ẩn khóa API">👁️</button>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="setDeepSeekFast">Model Đọc tài liệu (Phòng 1–3)</label>
+              <input id="setDeepSeekFast" type="text" list="deepseekModelPresets" value="deepseek-chat" />
+            </div>
+            <div class="form-group">
+              <label for="setDeepSeekDeep">Model Viết chuyên sâu (Phòng 4–5)</label>
+              <input id="setDeepSeekDeep" type="text" list="deepseekModelPresets" value="deepseek-chat" />
+            </div>
+          </div>
+          <datalist id="deepseekModelPresets">
+            <option value="deepseek-chat">DeepSeek-V3 (Rẻ, viết tốt)</option>
+            <option value="deepseek-reasoner">DeepSeek-R1 (Suy luận sâu)</option>
+          </datalist>
+        </div>
+
+        <!-- GROQ -->
+        <div id="cfgGroq" class="provider-box hidden">
+          <div class="form-group">
+            <div class="label-row">
+              <label for="setGroqKey">Groq API Key (Miễn phí tốc độ cao)</label>
+              <a href="https://console.groq.com/keys" target="_blank" class="api-help-link">Lấy Key Groq miễn phí ↗</a>
+            </div>
+            <div class="secret-input-wrap">
+              <input id="setGroqKey" type="password" placeholder="gsk_..." autocomplete="off" />
+              <button type="button" class="btn-eye" data-toggle-secret="setGroqKey" title="Hiện / Ẩn khóa API">👁️</button>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="setGroqFast">Model Nhanh (Phòng 1–3)</label>
+              <input id="setGroqFast" type="text" list="groqModelPresets" value="llama-3.1-8b-instant" />
+            </div>
+            <div class="form-group">
+              <label for="setGroqDeep">Model Viết sâu (Phòng 4–5)</label>
+              <input id="setGroqDeep" type="text" list="groqModelPresets" value="llama-3.3-70b-versatile" />
+            </div>
+          </div>
+          <datalist id="groqModelPresets">
+            <option value="llama-3.3-70b-versatile">Llama 3.3 70B đa năng</option>
+            <option value="llama-3.1-8b-instant">Llama 3.1 8B siêu tốc</option>
+            <option value="qwen/qwen3-32b">Qwen 3 32B tiếng Việt tốt</option>
+          </datalist>
+        </div>
+
+        <!-- OPENROUTER -->
+        <div id="cfgOpenRouter" class="provider-box hidden">
+          <div class="form-group">
+            <div class="label-row">
+              <label for="setOpenRouterKey">OpenRouter API Key</label>
+              <a href="https://openrouter.ai/keys" target="_blank" class="api-help-link">Lấy Key OpenRouter ↗</a>
+            </div>
+            <div class="secret-input-wrap">
+              <input id="setOpenRouterKey" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
+              <button type="button" class="btn-eye" data-toggle-secret="setOpenRouterKey" title="Hiện / Ẩn khóa API">👁️</button>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="setOpenRouterFast">Model Nhanh (Phòng 1–3)</label>
+              <input id="setOpenRouterFast" type="text" list="openrouterModelPresets" value="deepseek/deepseek-chat-v3-0324:free" />
+            </div>
+            <div class="form-group">
+              <label for="setOpenRouterDeep">Model Viết sâu (Phòng 4–5)</label>
+              <input id="setOpenRouterDeep" type="text" list="openrouterModelPresets" value="anthropic/claude-3.7-sonnet" />
+            </div>
+          </div>
+          <datalist id="openrouterModelPresets">
+            <option value="deepseek/deepseek-chat-v3-0324:free">DeepSeek V3 (Miễn phí)</option>
+            <option value="meta-llama/llama-3.3-70b-instruct:free">Llama 3.3 70B (Miễn phí)</option>
+            <option value="anthropic/claude-3.7-sonnet">Claude 3.7 Sonnet</option>
+            <option value="openai/gpt-4o">OpenAI GPT-4o</option>
+            <option value="google/gemini-2.5-pro">Gemini 2.5 Pro</option>
+          </datalist>
+        </div>
+
+        <!-- OLLAMA -->
         <div id="cfgOllama" class="provider-box hidden">
           <div class="form-group">
             <label for="setOllamaBase">Địa chỉ máy chủ Ollama</label>
@@ -633,8 +778,14 @@
           </div>
           <div class="form-group">
             <label for="setOllamaModel">Tên Model đã tải trong Ollama</label>
-            <input id="setOllamaModel" type="text" value="qwen2.5:14b" />
+            <input id="setOllamaModel" type="text" list="ollamaModelPresets" value="qwen2.5:14b" />
           </div>
+          <datalist id="ollamaModelPresets">
+            <option value="qwen2.5:14b">Qwen 2.5 14B (Tiếng Việt rất tốt)</option>
+            <option value="gemma3:12b">Gemma 3 12B</option>
+            <option value="deepseek-r1:14b">DeepSeek R1 14B</option>
+            <option value="llama3.1:8b">Llama 3.1 8B (Nhẹ máy)</option>
+          </datalist>
         </div>
 
         <div id="testResultBox" class="test-result hidden"></div>

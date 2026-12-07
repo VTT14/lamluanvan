@@ -226,12 +226,32 @@ async function loadSettings() {
     $("setOpenAIBase").value = s.openai_base_url || "https://api.openai.com/v1";
     $("setOpenAIFast").value = s.openai_fast_model || "gpt-4o-mini";
     $("setOpenAIDeep").value = s.openai_deep_model || "gpt-4o";
+    $("setClaudeKey").value = s.claude_api_key || "";
+    $("setClaudeFast").value = s.claude_fast_model || "claude-3-5-haiku-latest";
+    $("setClaudeDeep").value = s.claude_deep_model || "claude-sonnet-4-5";
+    $("setDeepSeekKey").value = s.deepseek_api_key || "";
+    $("setDeepSeekFast").value = s.deepseek_fast_model || "deepseek-chat";
+    $("setDeepSeekDeep").value = s.deepseek_deep_model || "deepseek-chat";
+    $("setGroqKey").value = s.groq_api_key || "";
+    $("setGroqFast").value = s.groq_fast_model || "llama-3.1-8b-instant";
+    $("setGroqDeep").value = s.groq_deep_model || "llama-3.3-70b-versatile";
+    $("setOpenRouterKey").value = s.openrouter_api_key || "";
+    $("setOpenRouterFast").value = s.openrouter_fast_model || "deepseek/deepseek-chat-v3-0324:free";
+    $("setOpenRouterDeep").value = s.openrouter_deep_model || "anthropic/claude-3.7-sonnet";
     $("setOllamaBase").value = s.ollama_base_url || "http://localhost:11434/v1";
     $("setOllamaModel").value = s.ollama_model || "qwen2.5:14b";
 
     $("envGeminiHint").classList.toggle("hidden", !serverS.has_env_gemini_key);
     updateProviderBoxes();
-    const badgeMap = { gemini: "Gemini", openai: "OpenAI", ollama: "Ollama" };
+    const badgeMap = {
+      gemini: "Gemini",
+      openai: "OpenAI",
+      claude: "Claude",
+      deepseek: "DeepSeek",
+      groq: "Groq",
+      openrouter: "OpenRouter",
+      ollama: "Ollama",
+    };
     $("providerBadge").textContent = badgeMap[s.provider] || s.provider;
   } catch (e) {
     console.error(e);
@@ -242,6 +262,10 @@ function updateProviderBoxes() {
   const p = $("setProvider").value;
   $("cfgGemini").classList.toggle("hidden", p !== "gemini");
   $("cfgOpenAI").classList.toggle("hidden", p !== "openai");
+  $("cfgClaude").classList.toggle("hidden", p !== "claude");
+  $("cfgDeepSeek").classList.toggle("hidden", p !== "deepseek");
+  $("cfgGroq").classList.toggle("hidden", p !== "groq");
+  $("cfgOpenRouter").classList.toggle("hidden", p !== "openrouter");
   $("cfgOllama").classList.toggle("hidden", p !== "ollama");
   document.querySelectorAll(".provider-card").forEach((card) => {
     card.classList.toggle("active", card.getAttribute("data-provider") === p);
@@ -258,6 +282,18 @@ function collectSettingsPayload() {
     openai_base_url: $("setOpenAIBase").value.trim(),
     openai_fast_model: $("setOpenAIFast").value.trim(),
     openai_deep_model: $("setOpenAIDeep").value.trim(),
+    claude_api_key: $("setClaudeKey").value.trim(),
+    claude_fast_model: $("setClaudeFast").value.trim(),
+    claude_deep_model: $("setClaudeDeep").value.trim(),
+    deepseek_api_key: $("setDeepSeekKey").value.trim(),
+    deepseek_fast_model: $("setDeepSeekFast").value.trim(),
+    deepseek_deep_model: $("setDeepSeekDeep").value.trim(),
+    groq_api_key: $("setGroqKey").value.trim(),
+    groq_fast_model: $("setGroqFast").value.trim(),
+    groq_deep_model: $("setGroqDeep").value.trim(),
+    openrouter_api_key: $("setOpenRouterKey").value.trim(),
+    openrouter_fast_model: $("setOpenRouterFast").value.trim(),
+    openrouter_deep_model: $("setOpenRouterDeep").value.trim(),
     ollama_base_url: $("setOllamaBase").value.trim(),
     ollama_model: $("setOllamaModel").value.trim(),
   };
@@ -556,12 +592,16 @@ function _startExecTelemetry(project) {
   bar.classList.remove("hidden");
   const s = getCachedSettings();
   const prov = (s.provider || "gemini").toUpperCase();
-  const mdl =
-    s.provider === "openai"
-      ? s.openai_deep_model || "gpt-4o"
-      : s.provider === "ollama"
-        ? s.ollama_model || "qwen2.5:14b"
-        : s.gemini_fast_model || "gemini-3.5-flash-lite";
+  const modelMap = {
+    openai: s.openai_deep_model || "gpt-4o",
+    claude: s.claude_deep_model || "claude-sonnet-4-5",
+    deepseek: s.deepseek_deep_model || "deepseek-chat",
+    groq: s.groq_deep_model || "llama-3.3-70b-versatile",
+    openrouter: s.openrouter_deep_model || "anthropic/claude-3.7-sonnet",
+    ollama: s.ollama_model || "qwen2.5:14b",
+    gemini: s.gemini_fast_model || "gemini-3.5-flash-lite",
+  };
+  const mdl = modelMap[s.provider || "gemini"] || "gemini-3.5-flash-lite";
   $("apiExecModelPill").textContent = `⚡ ${prov} • ${mdl}`;
   const [stLabel] = STATUS_LABELS[project?.status] || ["Đang kết nối API..."];
   $("apiExecTitle").textContent = stLabel;

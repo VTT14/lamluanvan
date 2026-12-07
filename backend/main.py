@@ -111,6 +111,18 @@ class SettingsPayload(BaseModel):
     openai_base_url: str = "https://api.openai.com/v1"
     openai_fast_model: str = "gpt-4o-mini"
     openai_deep_model: str = "gpt-4o"
+    claude_api_key: str | None = None
+    claude_fast_model: str = "claude-3-5-haiku-latest"
+    claude_deep_model: str = "claude-sonnet-4-5"
+    deepseek_api_key: str | None = None
+    deepseek_fast_model: str = "deepseek-chat"
+    deepseek_deep_model: str = "deepseek-chat"
+    groq_api_key: str | None = None
+    groq_fast_model: str = "llama-3.1-8b-instant"
+    groq_deep_model: str = "llama-3.3-70b-versatile"
+    openrouter_api_key: str | None = None
+    openrouter_fast_model: str = "deepseek/deepseek-chat-v3-0324:free"
+    openrouter_deep_model: str = "anthropic/claude-3.7-sonnet"
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str = "qwen2.5:14b"
 
