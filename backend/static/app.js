@@ -1,4 +1,4 @@
-/* Frontend Controller for ScholarStudio AI (Local + Vercel Serverless Step Engine & Snapshot Sync) */
+/* Frontend Controller for ScholarStudio AI PRO (PostgreSQL Cloud + SQLite Local + Step Engine) */
 
 const LS_SETTINGS_KEY = "scholarstudio_settings_v1";
 const LS_INDEX_KEY = "scholarstudio_proj_index_v1";
@@ -24,6 +24,8 @@ const state = {
   stepRunnerActive: false,
   isServerless: false,
   editingSectionKey: null,
+  editingSourceId: null,
+  projectSearch: "",
 };
 
 const STATUS_LABELS = {
@@ -72,7 +74,7 @@ function toast(msg) {
   setTimeout(() => el.remove(), 3800);
 }
 
-/* ==================== LOCAL SNAPSHOT CACHE (GUARDS VERCEL /TMP RESETS) ==================== */
+/* ==================== LOCAL SNAPSHOT CACHE ==================== */
 function getCachedSettings() {
   try {
     return JSON.parse(localStorage.getItem(LS_SETTINGS_KEY) || "{}");
@@ -102,9 +104,7 @@ function saveSnapshotLocally(bundle) {
       updated_at: p.updated_at || new Date().toISOString(),
     });
     localStorage.setItem(LS_INDEX_KEY, JSON.stringify(idx.slice(0, 30)));
-  } catch (e) {
-    console.warn("Local snapshot storage full or unavailable:", e);
-  }
+  } catch {}
 }
 
 function removeSnapshotLocally(projectId) {
@@ -198,13 +198,29 @@ function collectSettingsPayload() {
   };
 }
 
-/* ==================== SIDEBAR PROJECTS ==================== */
+/* ==================== SIDEBAR PROJECTS & DB STATUS ==================== */
 async function refreshProjectList() {
   const data = await api("/api/projects");
   state.isServerless = Boolean(data.is_serverless);
+
+  // Update DB status indicator
+  if (data.db) {
+    const dbCard = $("dbStatusCard");
+    dbCard.classList.toggle("persistent", Boolean(data.db.persistent));
+    $("dbStatusTitle").textContent = data.db.engine === "postgresql" ? "PostgreSQL Cloud" : data.db.engine === "sqlite_local" ? "SQLite Cục bộ" : "Chế độ Tạm thời (/tmp)";
+    $("dbStatusSub").textContent = data.db.persistent ? "Đã đồng bộ vĩnh viễn" : "Thêm DATABASE_URL để lưu Cloud";
+  }
+
+  // Update KPI Stats
+  if (data.stats) {
+    $("kpiTotalProjects").textContent = data.stats.total_projects || 0;
+    $("kpiCompletedProjects").textContent = data.stats.completed_projects || 0;
+    $("kpiTotalWords").textContent = (data.stats.total_words || 0).toLocaleString("vi-VN");
+    $("kpiTotalSources").textContent = data.stats.total_sources || 0;
+  }
+
   const serverProjs = data.projects || [];
   const byId = new Map(serverProjs.map((p) => [p.id, p]));
-
   try {
     const localIdx = JSON.parse(localStorage.getItem(LS_INDEX_KEY) || "[]");
     for (const lp of localIdx) {
@@ -215,12 +231,22 @@ async function refreshProjectList() {
   } catch {}
 
   state.projects = Array.from(byId.values());
+  renderSidebarProjectList();
+}
+
+function renderSidebarProjectList() {
   const box = $("projectList");
-  if (!state.projects.length) {
-    box.innerHTML = `<div style="color:#64748b;font-size:12.5px;padding:8px;">Chưa có dự án nào.</div>`;
+  const q = state.projectSearch.trim().toLowerCase();
+  const filtered = q
+    ? state.projects.filter((p) => (p.title || "").toLowerCase().includes(q))
+    : state.projects;
+
+  if (!filtered.length) {
+    box.innerHTML = `<div style="color:#64748b;font-size:12.5px;padding:8px;">${q ? "Không tìm thấy dự án khớp." : "Chưa có dự án nào."}</div>`;
     return;
   }
-  box.innerHTML = state.projects
+
+  box.innerHTML = filtered
     .map((p) => {
       const [stText] = STATUS_LABELS[p.status] || [p.status];
       const activeCls = p.id === state.currentProjectId ? "active" : "";
@@ -371,8 +397,7 @@ async function driveStepPipeline(projectId) {
       });
 
       if (state.currentProjectId !== projectId) break;
-      const keepOutlineDom = res.project.status === "awaiting_outline_confirm" && state.outlineDraft.length > 0 && false;
-      applyBundleUpdate(res, keepOutlineDom);
+      applyBundleUpdate(res, false);
       await refreshProjectList();
 
       if (!res.needs_more_steps || res.paused_for_user || !ACTIVE_STATUSES.has(res.project.status)) {
@@ -409,8 +434,26 @@ async function downloadExportFile(fmt) {
   }
 }
 
+function computeProgressPercent(p, sections) {
+  if (p.status === "completed") return 100;
+  if (p.status === "created" || p.status === "analyzing_inputs") return 8;
+  if (p.status === "awaiting_sample_choice") return 14;
+  if (p.status === "generating_outline") return 20;
+  if (p.status === "awaiting_outline_confirm") return 26;
+  if (p.status === "researching") return 38;
+  if (p.status === "extracting_evidence") return 52;
+  if (p.status === "writing") {
+    const total = Math.max((sections || []).length, 1);
+    const done = (sections || []).filter((s) => s.status === "written" || s.status === "completed").length;
+    return Math.round(60 + (done / total) * 30);
+  }
+  if (p.status === "qa_formatting") return 94;
+  return 15;
+}
+
 function renderHeaderAndDepartments() {
   const p = state.bundle.project;
+  const sections = state.bundle.sections || [];
   $("wsTitle").textContent = p.title;
   $("wsDocType").textContent = DOC_TYPES[p.doc_type] || p.doc_type;
   $("wsCitationBadge").textContent = CITE_LABELS[p.citation_style] || p.citation_style;
@@ -421,6 +464,10 @@ function renderHeaderAndDepartments() {
   stBadge.textContent = stLabel;
   stBadge.className = `badge ${stCls}`;
 
+  const pct = computeProgressPercent(p, sections);
+  $("pipelineProgressFill").style.width = `${pct}%`;
+  $("pipelineProgressText").textContent = `${pct}%`;
+
   $("liveIndicator").classList.toggle("hidden", !ACTIVE_STATUSES.has(p.status));
 
   const isFailed = p.status === "failed";
@@ -430,7 +477,7 @@ function renderHeaderAndDepartments() {
     $("wsErrorText").textContent = p.error_message || "Đã xảy ra lỗi kết nối API.";
   }
 
-  const hasContent = p.status === "completed" || (state.bundle.sections || []).some((s) => (s.content_md || "").length > 0);
+  const hasContent = p.status === "completed" || sections.some((s) => (s.content_md || "").length > 0);
   $("btnHeaderDocx").classList.toggle("hidden", !hasContent);
   $("btnHeaderPdf").classList.toggle("hidden", !hasContent);
 
@@ -623,6 +670,7 @@ function renderLogs(logs) {
 
 /* ==================== SOURCES & EVIDENCE ==================== */
 function renderSourcesAndEvidence() {
+  const pid = state.bundle.project.id;
   const sources = state.bundle.sources || [];
   const evidence = state.bundle.evidence || [];
   const sections = state.bundle.sections || [];
@@ -640,22 +688,94 @@ function renderSourcesAndEvidence() {
         const sampleTag = s.is_sample_candidate ? `<span class="badge badge-amber">Bài mẫu</span>` : "";
         const refTag = s.include_in_references
           ? `<span class="badge badge-green">${escapeHtml(s.cite_key)}</span>`
-          : `<span class="badge badge-slate">Chỉ lấy sườn bài</span>`;
+          : `<span class="badge badge-slate">Không trích dẫn</span>`;
         const linkHtml = s.url
           ? `<a href="${escapeHtml(s.url)}" target="_blank" style="color:#2563eb;font-size:12px;">Mở liên kết nguồn ↗</a>`
           : "";
+        const isEdit = state.editingSourceId === s.id;
+
         return `
           <div class="source-item">
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-              ${refTag} <span class="badge badge-slate">${typeLbl}</span> ${sampleTag}
+            <div class="source-item-top">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                ${refTag} <span class="badge badge-slate">${typeLbl}</span> ${sampleTag}
+              </div>
+              <div style="display:flex;gap:5px;">
+                <button class="icon-act-btn" data-src-toggle="${s.id}" data-cur-ref="${s.include_in_references ? "1" : "0"}">
+                  ${s.include_in_references ? "✓ Dùng trích dẫn" : "+ Bật trích dẫn"}
+                </button>
+                <button class="icon-act-btn" data-src-edit="${s.id}">${isEdit ? "Đóng" : "✏️ Sửa"}</button>
+              </div>
             </div>
             <div class="source-title">${escapeHtml(s.title || s.filename)}</div>
             <div class="source-sub">${escapeHtml((s.authors || []).join(", ") || "Chưa rõ tác giả")} (${escapeHtml(s.year || "n.d.")}) ${s.venue ? "• " + escapeHtml(s.venue) : ""}</div>
             ${linkHtml}
+            ${
+              isEdit
+                ? `
+              <div class="source-edit-box">
+                <input type="text" id="esTitle_${s.id}" value="${escapeHtml(s.title || s.filename)}" placeholder="Tên tài liệu" />
+                <input type="text" id="esAuth_${s.id}" value="${escapeHtml((s.authors || []).join(", "))}" placeholder="Tác giả (cách nhau bởi dấu phẩy)" />
+                <div style="display:flex;gap:8px;">
+                  <input type="text" id="esYear_${s.id}" value="${escapeHtml(s.year || "")}" placeholder="Năm (VD: 2025)" style="width:110px;" />
+                  <input type="text" id="esVenue_${s.id}" value="${escapeHtml(s.venue || "")}" placeholder="Tạp chí / Nhà xuất bản" style="flex:1;" />
+                </div>
+                <div style="display:flex;justify-content:flex-end;">
+                  <button class="btn btn-primary btn-sm" data-src-save="${s.id}">💾 Lưu thông tin nguồn</button>
+                </div>
+              </div>
+            `
+                : ""
+            }
           </div>
         `;
       })
       .join("");
+
+    srcBox.querySelectorAll("button[data-src-toggle]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sid = Number(btn.getAttribute("data-src-toggle"));
+        const cur = btn.getAttribute("data-cur-ref") === "1";
+        const res = await api(`/api/projects/${pid}/sources/${sid}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ include_in_references: !cur }),
+        });
+        applyBundleUpdate(res, true);
+        toast(!cur ? "Đã bật nguồn này vào danh mục tham khảo." : "Đã loại nguồn này khỏi danh mục tham khảo.");
+      });
+    });
+
+    srcBox.querySelectorAll("button[data-src-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sid = Number(btn.getAttribute("data-src-edit"));
+        state.editingSourceId = state.editingSourceId === sid ? null : sid;
+        renderSourcesAndEvidence();
+      });
+    });
+
+    srcBox.querySelectorAll("button[data-src-save]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sid = Number(btn.getAttribute("data-src-save"));
+        const authors = $(`esAuth_${sid}`).value
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean);
+        const res = await api(`/api/projects/${pid}/sources/${sid}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: $(`esTitle_${sid}`).value.trim(),
+            authors,
+            year: $(`esYear_${sid}`).value.trim(),
+            venue: $(`esVenue_${sid}`).value.trim(),
+          }),
+        });
+        state.editingSourceId = null;
+        applyBundleUpdate(res, true);
+        toast("Đã cập nhật thông tin thư mục nguồn.");
+      });
+    });
   }
 
   const sel = $("filterEvidenceSection");
@@ -673,11 +793,19 @@ function renderSourcesAndEvidence() {
 function renderFilteredEvidence() {
   const evidence = state.bundle?.evidence || [];
   const filterKey = $("filterEvidenceSection").value;
-  const filtered = filterKey ? evidence.filter((e) => e.section_key === filterKey) : evidence;
-  const evBox = $("evidenceCardsContainer");
+  const kw = ($("inpSearchEvidence").value || "").trim().toLowerCase();
+  const filtered = evidence.filter((e) => {
+    if (filterKey && e.section_key !== filterKey) return false;
+    if (kw) {
+      const hay = `${e.claim} ${e.data_points} ${e.quote} ${e.cite_key}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
 
+  const evBox = $("evidenceCardsContainer");
   if (!filtered.length) {
-    evBox.innerHTML = `<div class="empty-hint">Phòng 3 sẽ hiển thị các thẻ luận điểm, số liệu và số trang trích xuất tại đây sau khi đọc tài liệu.</div>`;
+    evBox.innerHTML = `<div class="empty-hint">${evidence.length ? "Không tìm thấy thẻ bằng chứng khớp bộ lọc." : "Phòng 3 sẽ hiển thị các thẻ luận điểm, số liệu và số trang trích xuất tại đây sau khi đọc tài liệu."}</div>`;
     return;
   }
 
@@ -698,26 +826,72 @@ function renderFilteredEvidence() {
     .join("");
 }
 
-/* ==================== MANUSCRIPT & INLINE EDIT ==================== */
+/* ==================== MANUSCRIPT HTML RENDERER (WITH REAL TABLES) ==================== */
+function renderInlineMd(raw) {
+  return escapeHtml(raw)
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+}
+
+function buildHtmlTableFromLines(tableLines) {
+  const rows = [];
+  for (const tl of tableLines) {
+    const cells = tl
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((c) => c.trim());
+    if (cells.every((c) => /^:?-{2,}:?$/.test(c) || c === "")) continue;
+    if (cells.some(Boolean)) rows.push(cells);
+  }
+  if (!rows.length) return "";
+  const [header, ...body] = rows;
+  let html = `<div class="ms-table-wrap"><table class="ms-table"><thead><tr>`;
+  for (const h of header) {
+    html += `<th>${renderInlineMd(h.replace(/\*+/g, ""))}</th>`;
+  }
+  html += `</tr></thead><tbody>`;
+  for (const r of body) {
+    html += `<tr>`;
+    for (let i = 0; i < header.length; i++) {
+      html += `<td>${renderInlineMd(r[i] || "")}</td>`;
+    }
+    html += `</tr>`;
+  }
+  html += `</tbody></table></div>`;
+  return html;
+}
+
 function formatMarkdownPreviewHtml(md) {
   const lines = String(md || "").split("\n");
   let html = "";
-  for (const raw of lines) {
-    const ln = raw.trim();
-    if (!ln) continue;
-    let safe = escapeHtml(ln)
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/\*([^*]+)\*/g, "<em>$1</em>");
-
-    if (ln.startsWith("### ")) {
-      html += `<h4 style="margin:14px 0 6px;color:#1e293b;">${safe.replace(/^###\s+/, "")}</h4>`;
-    } else if (/^[-*•]\s+/.test(ln)) {
-      html += `<div style="padding-left:24px;margin-bottom:6px;">• ${safe.replace(/^[-*•]\s+/, "")}</div>`;
-    } else if (ln.startsWith("|")) {
-      html += `<div style="font-family:monospace;font-size:13px;background:#f8fafc;padding:3px 8px;overflow-x:auto;">${safe}</div>`;
-    } else {
-      html += `<p class="ms-para">${safe}</p>`;
+  let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i].trim();
+    if (!ln) {
+      i++;
+      continue;
     }
+    if (ln.startsWith("|") && ln.endsWith("|") && ln.split("|").length >= 3) {
+      const tblBuf = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        tblBuf.push(lines[i]);
+        i++;
+      }
+      html += buildHtmlTableFromLines(tblBuf);
+      continue;
+    }
+    if (/^#{2,4}\s+/.test(ln)) {
+      html += `<h4 style="margin:14px 0 6px;color:#1e293b;">${renderInlineMd(ln.replace(/^#{2,4}\s+/, ""))}</h4>`;
+    } else if (/^[-*•]\s+/.test(ln)) {
+      html += `<div style="padding-left:24px;margin-bottom:6px;text-align:justify;">• ${renderInlineMd(ln.replace(/^[-*•]\s+/, ""))}</div>`;
+    } else if (/^\d+[.)]\s+/.test(ln)) {
+      html += `<div style="padding-left:24px;margin-bottom:6px;text-align:justify;">${renderInlineMd(ln)}</div>`;
+    } else {
+      html += `<p class="ms-para">${renderInlineMd(ln)}</p>`;
+    }
+    i++;
   }
   return html;
 }
@@ -735,8 +909,12 @@ function renderManuscript() {
   $("mBibCount").textContent = `${bib.length} tài liệu`;
 
   const writtenSecs = sections.filter((s) => (s.content_md || "").trim().length > 0);
-  const paper = $("manuscriptPaper");
+  const jumpSel = $("selJumpSection");
+  jumpSel.innerHTML =
+    `<option value="">📑 Nhảy tới mục...</option>` +
+    writtenSecs.map((s) => `<option value="sec_${escapeHtml(s.section_key)}">${escapeHtml(s.section_key)} - ${escapeHtml(s.section_title)}</option>`).join("");
 
+  const paper = $("manuscriptPaper");
   if (!writtenSecs.length) {
     paper.innerHTML = `<div class="empty-hint">Chưa có nội dung bản thảo. Ngay khi Phòng 4 bắt đầu viết từng mục, nội dung sẽ hiển thị trực tiếp tại đây.</div>`;
     return;
@@ -745,6 +923,7 @@ function renderManuscript() {
   let html = `<div style="text-align:center;margin-bottom:36px;padding-bottom:24px;border-bottom:2px solid #1e3a5f;">
     <div style="font-size:14px;font-weight:700;color:#475569;">${escapeHtml(p.institution || DOC_TYPES[p.doc_type] || "")}</div>
     <h2 style="font-size:24px;margin-top:10px;color:#0f172a;">${escapeHtml(p.title.toUpperCase())}</h2>
+    ${p.author_name ? `<div style="margin-top:8px;font-size:15px;font-style:italic;color:#475569;">Người thực hiện: ${escapeHtml(p.author_name)}</div>` : ""}
   </div>`;
 
   const seenCh = new Set();
@@ -764,17 +943,17 @@ function renderManuscript() {
     const isEditing = state.editingSectionKey === sec.section_key;
     const displayBody = sec.rendered_md || sec.content_md || "";
 
-    html += `<div class="ms-sec-block">
+    html += `<div class="ms-sec-block" id="sec_${escapeHtml(sec.section_key)}">
       <div class="ms-sec-header">
         <div class="ms-sec-title">${showSubHeading ? escapeHtml(`${sec.section_key}. ${sec.section_title}`) : ""}</div>
-        <button class="icon-act-btn" data-edit-sec="${escapeHtml(sec.section_key)}" style="font-family:Segoe UI,sans-serif;">
+        <button class="icon-act-btn" data-edit-sec="${escapeHtml(sec.section_key)}" style="font-family:'Be Vietnam Pro',sans-serif;">
           ${isEditing ? "Đóng" : "✏️ Sửa đoạn này"}
         </button>
       </div>
       ${
         isEditing
           ? `
-          <div style="font-family:Segoe UI,sans-serif;margin:10px 0;">
+          <div style="font-family:'Be Vietnam Pro',sans-serif;margin:10px 0;">
             <textarea id="taEditSec" rows="10" style="width:100%;font-size:14px;line-height:1.5;">${escapeHtml(sec.content_md)}</textarea>
             <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;">
               <small class="muted-sm">Mẹo: Giữ các mã [SRC-01] để hệ thống tự động đồng bộ danh mục Tài liệu tham khảo.</small>
@@ -842,12 +1021,15 @@ function switchTab(tabId) {
 
 function initEvents() {
   $("btnNewProject").addEventListener("click", showCreateView);
+  $("inpSearchProjects").addEventListener("input", (e) => {
+    state.projectSearch = e.target.value;
+    renderSidebarProjectList();
+  });
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
   });
 
-  // Download buttons (ensure cold-start restore before opening download URL)
   ["btnHeaderDocx", "btnDownloadDocx"].forEach((id) => {
     $(id).addEventListener("click", (e) => {
       e.preventDefault();
@@ -859,6 +1041,24 @@ function initEvents() {
       e.preventDefault();
       downloadExportFile("pdf");
     });
+  });
+  $("btnDownloadMd").addEventListener("click", (e) => {
+    e.preventDefault();
+    downloadExportFile("md");
+  });
+
+  $("selJumpSection").addEventListener("change", (e) => {
+    const targetId = e.target.value;
+    if (targetId && $(targetId)) {
+      $(targetId).scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  });
+
+  $("btnCopyManuscript").addEventListener("click", async () => {
+    const text = $("manuscriptPaper")?.innerText || "";
+    if (!text.trim()) return;
+    await navigator.clipboard.writeText(text);
+    toast("📋 Đã sao chép toàn bộ nội dung bản thảo vào clipboard!");
   });
 
   // Dropzone
@@ -880,7 +1080,7 @@ function initEvents() {
     if (e.dataTransfer.files.length) addFilesToSelection(e.dataTransfer.files);
   });
 
-  // Create form submit (per-file chunked upload so multiple PDFs never exceed Vercel's 4.5MB per-request cap)
+  // Create form submit
   $("formCreateProject").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = $("btnSubmitCreate");
@@ -1030,7 +1230,6 @@ function initEvents() {
     }
   });
 
-  // Retry buttons
   const retryHandler = async () => {
     if (!state.currentProjectId) return;
     const pid = state.currentProjectId;
@@ -1045,6 +1244,7 @@ function initEvents() {
   $("btnErrorSettings").addEventListener("click", () => $("modalSettings").classList.remove("hidden"));
 
   $("filterEvidenceSection").addEventListener("change", renderFilteredEvidence);
+  $("inpSearchEvidence").addEventListener("input", renderFilteredEvidence);
 
   $("btnRebuildExports").addEventListener("click", async () => {
     if (!state.currentProjectId) return;

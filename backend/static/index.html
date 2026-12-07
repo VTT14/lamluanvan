@@ -3,7 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ScholarStudio AI — Công ty AI Viết Báo Cáo & Luận Văn</title>
+  <title>ScholarStudio AI — Hệ thống Đa Tác tử Viết Báo cáo & Luận văn</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -13,7 +16,7 @@
       <div class="brand">
         <div class="brand-logo">🏛️</div>
         <div>
-          <div class="brand-title">ScholarStudio</div>
+          <div class="brand-title">ScholarStudio <span class="brand-pro">PRO</span></div>
           <div class="brand-sub">Công ty AI Báo cáo & Luận văn</div>
         </div>
       </div>
@@ -22,12 +25,23 @@
         <span>＋</span> Dự án Báo cáo / Luận văn mới
       </button>
 
-      <div class="sidebar-section-label">DỰ ÁN CỦA BẠN</div>
+      <div class="sidebar-search-wrap">
+        <input id="inpSearchProjects" type="text" class="sidebar-search" placeholder="🔍 Tìm nhanh dự án..." />
+      </div>
+
+      <div class="sidebar-section-label">DANH SÁCH DỰ ÁN</div>
       <div id="projectList" class="project-list"></div>
 
       <div class="sidebar-footer">
+        <div id="dbStatusCard" class="db-status-card">
+          <span class="db-dot"></span>
+          <div class="db-status-text">
+            <div id="dbStatusTitle" class="db-status-title">Đang kiểm tra Database...</div>
+            <div id="dbStatusSub" class="db-status-sub"></div>
+          </div>
+        </div>
         <button id="btnOpenSettings" class="btn btn-ghost btn-full">
-          <span>⚙️</span> Cài đặt Nguồn AI
+          <span>⚙️ Cấu hình Nguồn AI</span>
           <span id="providerBadge" class="badge badge-blue">Gemini</span>
         </button>
       </div>
@@ -35,16 +49,49 @@
 
     <!-- MAIN CONTENT -->
     <main class="main-area">
-      <!-- VIEW 1: CREATE NEW PROJECT -->
+      <!-- VIEW 1: CREATE NEW PROJECT & OVERVIEW STATS -->
       <section id="viewCreate" class="view-container">
         <div class="page-header">
           <div>
-            <h1>Khởi tạo Dự án Báo cáo / Luận văn mới</h1>
-            <p class="subtitle">Giao đề tài và tài liệu cho 5 phòng ban AI tự động nghiên cứu, lập đề cương, viết chuyên sâu và chế bản Word/PDF.</p>
+            <h1>Trung tâm Điều hành Nghiên cứu & Biên tập AI</h1>
+            <p class="subtitle">Giao đề tài và tài liệu đầu vào để 5 phòng ban AI tự động lập đề cương, tra cứu học thuật, phân tích số liệu và chế bản Word/PDF.</p>
+          </div>
+        </div>
+
+        <!-- KPI STATS BAR -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-icon kpi-blue">📁</div>
+            <div>
+              <div id="kpiTotalProjects" class="kpi-val">0</div>
+              <div class="kpi-lbl">Tổng số dự án</div>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-icon kpi-green">✅</div>
+            <div>
+              <div id="kpiCompletedProjects" class="kpi-val">0</div>
+              <div class="kpi-lbl">Báo cáo hoàn thành</div>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-icon kpi-purple">✍️</div>
+            <div>
+              <div id="kpiTotalWords" class="kpi-val">0</div>
+              <div class="kpi-lbl">Tổng số từ đã viết</div>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-icon kpi-amber">📚</div>
+            <div>
+              <div id="kpiTotalSources" class="kpi-val">0</div>
+              <div class="kpi-lbl">Nguồn tài liệu đã lưu</div>
+            </div>
           </div>
         </div>
 
         <form id="formCreateProject" class="card create-form">
+          <div class="form-section-title">1. Thông tin Đề tài & Chuẩn Học thuật</div>
           <div class="form-grid-2">
             <div class="form-group span-2">
               <label for="inpTitle">Tên đề tài / Chủ đề báo cáo, luận văn <span class="req">*</span></label>
@@ -92,21 +139,24 @@
               <label for="inpDesc">Yêu cầu chi tiết / Câu hỏi nghiên cứu / Phạm vi số liệu</label>
               <textarea id="inpDesc" name="description" rows="3" placeholder="Ghi rõ trọng tâm bạn muốn nhấn mạnh (ví dụ: tập trung giai đoạn 2022-2026, có bảng so sánh ưu nhược điểm, đề xuất giải pháp thực tiễn...)."></textarea>
             </div>
+          </div>
 
+          <div class="form-divider"></div>
+          <div class="form-section-title">2. Nguồn Tài liệu Đầu vào & Bài Báo cáo Mẫu</div>
+          <div class="form-grid-2">
             <div class="form-group span-2">
               <label class="checkbox-row">
                 <input id="inpAutoSearch" type="checkbox" checked />
-                <span><strong>Phòng Thu thập tự tìm thêm bài báo khoa học</strong> trên OpenAlex & arXiv để bổ sung nguồn tham khảo uy tín (kết hợp cùng file bạn tải lên)</span>
+                <span><strong>Phòng Thu thập tự tìm thêm bài báo khoa học</strong> trên OpenAlex & arXiv để bổ sung nguồn tham khảo xác thực (kết hợp cùng file bạn tải lên)</span>
               </label>
             </div>
 
             <div class="form-group span-2">
-              <label>Tải tài liệu đầu vào & Bài báo cáo mẫu (PDF, Word .docx, TXT, Markdown)</label>
               <div id="dropZone" class="dropzone">
                 <input id="inpFiles" type="file" multiple accept=".pdf,.docx,.txt,.md" hidden />
                 <div class="dropzone-icon">📂</div>
-                <div class="dropzone-title">Kéo thả các file tài liệu vào đây hoặc <span class="link-highlight">Bấm để chọn file</span></div>
-                <div class="dropzone-hint">Mẹo: Nếu trong các file gửi lên có sẵn 1 bài báo cáo/luận văn mẫu, hệ thống sẽ tự động nhận diện và hỏi bạn có muốn làm theo sườn bài mẫu đó không (hoặc bạn có thể tích chọn "Đây là bài mẫu" bên dưới).</div>
+                <div class="dropzone-title">Kéo thả các file tài liệu vào đây hoặc <span class="link-highlight">Bấm để chọn file</span> (.pdf, .docx, .txt, .md)</div>
+                <div class="dropzone-hint">Mẹo: Nếu trong các file gửi lên có sẵn 1 bài báo cáo/luận văn mẫu, hệ thống sẽ tự động nhận diện và hỏi bạn có muốn làm theo sườn bài mẫu đó không (hoặc bạn có thể tích chọn "Đánh dấu là Bài mẫu" sau khi chọn file).</div>
               </div>
               <div id="selectedFilesList" class="selected-files-list"></div>
             </div>
@@ -138,34 +188,42 @@
           </div>
         </div>
 
+        <!-- PROGRESS BAR -->
+        <div class="pipeline-progress-wrap">
+          <div class="pipeline-progress-track">
+            <div id="pipelineProgressFill" class="pipeline-progress-fill" style="width: 10%;"></div>
+          </div>
+          <span id="pipelineProgressText" class="pipeline-progress-label">10%</span>
+        </div>
+
         <!-- 5 DEPARTMENTS PIPELINE -->
         <div id="deptPipeline" class="dept-grid">
           <div class="dept-card" data-dept="1">
-            <div class="dept-num">Phòng 1</div>
+            <div class="dept-top"><span class="dept-num">Phòng 1</span><span>📋</span></div>
             <div class="dept-name">Quản lý & Đề cương</div>
             <div class="dept-role">Nhận diện bài mẫu & Sườn bài</div>
             <div class="dept-state">Chờ chạy</div>
           </div>
           <div class="dept-card" data-dept="2">
-            <div class="dept-num">Phòng 2</div>
+            <div class="dept-top"><span class="dept-num">Phòng 2</span><span>🔎</span></div>
             <div class="dept-name">Thu thập Tài liệu</div>
             <div class="dept-role">Đọc file & Tìm bài báo quốc tế</div>
             <div class="dept-state">Chờ lượt</div>
           </div>
           <div class="dept-card" data-dept="3">
-            <div class="dept-num">Phòng 3</div>
+            <div class="dept-top"><span class="dept-num">Phòng 3</span><span>🧠</span></div>
             <div class="dept-name">Đọc hiểu & Phân tích</div>
             <div class="dept-role">Bóc tách thẻ bằng chứng & trang</div>
             <div class="dept-state">Chờ lượt</div>
           </div>
           <div class="dept-card" data-dept="4">
-            <div class="dept-num">Phòng 4</div>
+            <div class="dept-top"><span class="dept-num">Phòng 4</span><span>✍️</span></div>
             <div class="dept-name">Biên tập Nội dung</div>
             <div class="dept-role">Viết từng mục nhỏ & Tổng hợp</div>
             <div class="dept-state">Chờ lượt</div>
           </div>
           <div class="dept-card" data-dept="5">
-            <div class="dept-num">Phòng 5</div>
+            <div class="dept-top"><span class="dept-num">Phòng 5</span><span>🛡️</span></div>
             <div class="dept-name">Kiểm duyệt & Chế bản</div>
             <div class="dept-role">Đối chiếu trích dẫn & Xuất file</div>
             <div class="dept-state">Chờ lượt</div>
@@ -226,7 +284,6 @@
                 </div>
               </div>
 
-              <!-- AI Refine Bar -->
               <div class="ai-refine-bar">
                 <input id="inpOutlineFeedback" type="text" placeholder="Nhờ AI sửa nhanh sườn bài (VD: Thêm 1 mục phân tích rủi ro pháp lý ở Chương 2)..." />
                 <button id="btnRefineOutlineAI" class="btn btn-secondary btn-sm">✨ AI Chỉnh lại</button>
@@ -246,11 +303,10 @@
               </div>
             </div>
 
-            <!-- LIVE LOGS -->
             <div class="card logs-panel">
               <div class="panel-header">
-                <h3>📡 Nhật ký Hoạt động 5 Phòng ban</h3>
-                <span id="liveIndicator" class="live-dot hidden">● Đang làm việc</span>
+                <h3>📡 Nhật ký 5 Phòng ban</h3>
+                <span id="liveIndicator" class="live-dot hidden">● Đang chạy</span>
               </div>
               <div id="logsContainer" class="logs-stream"></div>
             </div>
@@ -262,17 +318,23 @@
           <div class="split-sources">
             <div class="card">
               <div class="panel-header">
-                <h3>Kho Tài liệu Tham khảo (<span id="sourcesCountLabel">0</span>)</h3>
+                <div>
+                  <h3>Kho Tài liệu Tham khảo (<span id="sourcesCountLabel">0</span>)</h3>
+                  <p class="muted-sm">Có thể bật/tắt nguồn đưa vào Danh mục Tài liệu tham khảo hoặc sửa nhanh tác giả, năm.</p>
+                </div>
               </div>
               <div id="sourcesListContainer" class="sources-list"></div>
             </div>
 
             <div class="card">
               <div class="panel-header">
-                <h3>Thẻ Bằng chứng & Dữ liệu đã bóc tách</h3>
-                <select id="filterEvidenceSection" class="select-sm">
-                  <option value="">Tất cả các mục</option>
-                </select>
+                <h3>Thẻ Bằng chứng & Số liệu</h3>
+                <div class="ev-filters">
+                  <input id="inpSearchEvidence" type="text" class="select-sm" placeholder="🔍 Lọc từ khóa..." />
+                  <select id="filterEvidenceSection" class="select-sm">
+                    <option value="">Tất cả các mục</option>
+                  </select>
+                </div>
               </div>
               <div id="evidenceCardsContainer" class="evidence-grid"></div>
             </div>
@@ -284,18 +346,23 @@
           <div class="card export-toolbar">
             <div class="qa-metrics" id="qaMetricsBox">
               <div class="metric-item"><span class="metric-lbl">Tổng độ dài:</span> <strong id="mTotalWords">0 từ</strong></div>
-              <div class="metric-item"><span class="metric-lbl">Trích dẫn đã kiểm chứng:</span> <strong id="mVerifiedCites">0</strong></div>
+              <div class="metric-item"><span class="metric-lbl">Trích dẫn xác thực:</span> <strong id="mVerifiedCites">0</strong></div>
               <div class="metric-item"><span class="metric-lbl">Tài liệu tham khảo:</span> <strong id="mBibCount">0 nguồn</strong></div>
             </div>
             <div class="export-actions">
+              <select id="selJumpSection" class="select-sm" title="Nhảy nhanh tới mục">
+                <option value="">📑 Nhảy tới mục...</option>
+              </select>
               <select id="selRebuildStyle" class="select-sm" title="Đổi chuẩn trích dẫn ngay lập tức">
                 <option value="vn_moet">Chuẩn Bộ GD&ĐT VN</option>
                 <option value="apa7">Chuẩn APA 7th</option>
                 <option value="ieee">Chuẩn IEEE</option>
               </select>
               <button id="btnRebuildExports" class="btn btn-outline btn-sm">🔄 Chế bản lại</button>
-              <a id="btnDownloadDocx" href="#" class="btn btn-outline" target="_blank">📥 Xuất Word (.docx)</a>
-              <a id="btnDownloadPdf" href="#" class="btn btn-primary" target="_blank">📄 Xuất PDF (.pdf)</a>
+              <button id="btnCopyManuscript" class="btn btn-outline btn-sm">📋 Copy văn bản</button>
+              <a id="btnDownloadMd" href="#" class="btn btn-outline btn-sm" target="_blank">📝 .MD</a>
+              <a id="btnDownloadDocx" href="#" class="btn btn-outline" target="_blank">📥 Word (.docx)</a>
+              <a id="btnDownloadPdf" href="#" class="btn btn-primary" target="_blank">📄 PDF (.pdf)</a>
             </div>
           </div>
 
@@ -324,7 +391,6 @@
           </select>
         </div>
 
-        <!-- Gemini Config -->
         <div id="cfgGemini" class="provider-box">
           <div class="form-group">
             <label for="setGeminiKey">Gemini API Key (chuẩn AQ.... hoặc AIzaSy...)</label>
@@ -343,7 +409,6 @@
           </div>
         </div>
 
-        <!-- OpenAI Config -->
         <div id="cfgOpenAI" class="provider-box hidden">
           <div class="form-group">
             <label for="setOpenAIKey">OpenAI / Compatible API Key</label>
@@ -365,7 +430,6 @@
           </div>
         </div>
 
-        <!-- Ollama Config -->
         <div id="cfgOllama" class="provider-box hidden">
           <div class="form-group">
             <label for="setOllamaBase">Địa chỉ máy chủ Ollama</label>

@@ -12,7 +12,7 @@ from typing import Any, List
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -32,11 +32,14 @@ from backend.database import (
     add_source,
     create_project,
     delete_project,
+    delete_source,
     export_project_snapshot,
+    get_db_info,
     get_logs,
     get_project,
     get_settings,
     get_source,
+    get_workspace_stats,
     init_db,
     list_evidence_cards,
     list_projects,
@@ -47,6 +50,7 @@ from backend.database import (
     sync_sections_from_outline,
     update_project,
     update_section_by_key,
+    update_source,
 )
 from backend.llm_gateway import LLMGateway
 from backend.parsers.doc_parser import parse_uploaded_file
@@ -106,6 +110,14 @@ class StepPayload(BaseModel):
 class SectionEditPayload(BaseModel):
     section_key: str
     content_md: str
+
+
+class SourceUpdatePayload(BaseModel):
+    title: str | None = None
+    authors: list[str] | None = None
+    year: str | None = None
+    venue: str | None = None
+    include_in_references: bool | None = None
 
 
 def _build_bundle(project_id: str) -> dict[str, Any]:
@@ -171,9 +183,24 @@ def api_test_settings(payload: SettingsPayload) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/health")
+def api_health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "db": get_db_info(),
+        "is_serverless": IS_SERVERLESS,
+        "stats": get_workspace_stats(),
+    }
+
+
 @app.get("/api/projects")
 def api_list_projects() -> dict[str, Any]:
-    return {"projects": list_projects(), "is_serverless": IS_SERVERLESS}
+    return {
+        "projects": list_projects(),
+        "is_serverless": IS_SERVERLESS,
+        "db": get_db_info(),
+        "stats": get_workspace_stats(),
+    }
 
 
 @app.post("/api/projects")
@@ -420,13 +447,71 @@ def api_rebuild_exports(project_id: str, citation_style: str | None = None) -> d
     return _build_bundle(project_id)
 
 
+@app.patch("/api/projects/{project_id}/sources/{source_id}")
+def api_update_source(project_id: str, source_id: int, payload: SourceUpdatePayload) -> dict[str, Any]:
+    proj = get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    src = get_source(source_id, include_pages=False)
+    if not src or src["project_id"] != project_id:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+
+    updates = payload.model_dump(exclude_none=True)
+    if updates:
+        update_source(source_id, **updates)
+    return _build_bundle(project_id)
+
+
+@app.delete("/api/projects/{project_id}/sources/{source_id}")
+def api_delete_source(project_id: str, source_id: int) -> dict[str, Any]:
+    proj = get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    src = get_source(source_id, include_pages=False)
+    if not src or src["project_id"] != project_id:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+    delete_source(source_id)
+    return _build_bundle(project_id)
+
+
 @app.get("/api/projects/{project_id}/download/{fmt}")
-def api_download_export(project_id: str, fmt: str) -> FileResponse:
+def api_download_export(project_id: str, fmt: str) -> Response:
     proj = get_project(project_id)
     if not proj:
         raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
 
     fmt_clean = fmt.lower().strip()
+    slug_title = re.sub(r'[\\/*?:"<>|]+', "", proj["title"])[:65].strip() or "Bao_Cao"
+
+    if fmt_clean == "md":
+        sections = list_sections(project_id)
+        bib = proj.get("bibliography") or []
+        parts = [f"# {proj['title'].upper()}\n"]
+        seen_ch: set[str] = set()
+        for sec in sections:
+            ch_key = f"{sec['chapter_number']}|{sec['chapter_title']}"
+            if ch_key not in seen_ch:
+                seen_ch.add(ch_key)
+                ch_hdr = (
+                    f"{sec['chapter_number']}: {sec['chapter_title']}"
+                    if sec["chapter_number"] and sec["chapter_number"].upper() != sec["chapter_title"].upper()
+                    else (sec["chapter_title"] or sec["chapter_number"])
+                )
+                parts.append(f"\n## {ch_hdr}\n")
+            if sec["level"] == 2 and sec["section_title"].strip().lower() != sec["chapter_title"].strip().lower():
+                parts.append(f"\n### {sec['section_key']}. {sec['section_title']}\n")
+            parts.append((sec.get("rendered_md") or sec.get("content_md") or "") + "\n")
+        if bib:
+            parts.append("\n## TÀI LIỆU THAM KHẢO\n")
+            for b in bib:
+                parts.append(f"- {b['formatted']}\n")
+        md_bytes = "\n".join(parts).encode("utf-8")
+        return Response(
+            content=md_bytes,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{slug_title}.md"'},
+        )
+
     if fmt_clean == "docx":
         path_str = proj.get("docx_path") or ""
         media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

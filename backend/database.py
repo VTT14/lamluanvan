@@ -1,15 +1,17 @@
-"""SQLite storage and repository helpers for the AI Report & Thesis Company."""
+"""Dual-backend storage layer supporting PostgreSQL (Neon/Supabase/Vercel Postgres) and SQLite."""
 
 from __future__ import annotations
 
 import json
 import os
 import sqlite3
+import ssl
 import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import parse_qs, unquote, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 IS_SERVERLESS = bool(
@@ -25,32 +27,146 @@ DB_PATH = DATA_DIR / "company.db"
 _db_lock = threading.RLock()
 
 
+def _get_postgres_url() -> str:
+    for env_key in ("DATABASE_URL", "POSTGRES_URL", "POSTGRES_PRISMA_URL", "POSTGRES_URL_NON_POOLING"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val.startswith(("postgres://", "postgresql://")):
+            return val
+    return ""
+
+
+def is_postgres_enabled() -> bool:
+    return bool(_get_postgres_url())
+
+
+def get_db_info() -> dict[str, Any]:
+    if is_postgres_enabled():
+        return {
+            "engine": "postgresql",
+            "persistent": True,
+            "label": "PostgreSQL Cloud (Đã đồng bộ vĩnh viễn)",
+        }
+    if IS_SERVERLESS:
+        return {
+            "engine": "sqlite_tmp",
+            "persistent": False,
+            "label": "SQLite Tạm thời (/tmp + Snapshot trình duyệt)",
+        }
+    return {
+        "engine": "sqlite_local",
+        "persistent": True,
+        "label": "SQLite Cục bộ (Lưu trực tiếp trên máy)",
+    }
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def get_conn() -> sqlite3.Connection:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA foreign_keys=ON;")
-    return conn
+class _DBSession:
+    """Unified DB-API wrapper abstracting SQLite and PostgreSQL (pg8000)."""
+
+    def __init__(self) -> None:
+        self.pg_url = _get_postgres_url()
+        self.is_pg = bool(self.pg_url)
+        if self.is_pg:
+            import pg8000.dbapi
+
+            parsed = urlparse(self.pg_url)
+            qs = parse_qs(parsed.query)
+            host = parsed.hostname or "localhost"
+            port = parsed.port or 5432
+            user = unquote(parsed.username or "postgres")
+            password = unquote(parsed.password or "")
+            database = (parsed.path or "/postgres").lstrip("/")
+            sslmode = (qs.get("sslmode", [""])[0] or "").lower()
+            use_ssl = sslmode in ("require", "verify-ca", "verify-full") or host not in ("localhost", "127.0.0.1")
+            ssl_ctx = ssl.create_default_context() if use_ssl else None
+            if ssl_ctx and sslmode == "require":
+                # Neon/Supabase poolers sometimes use certificates valid via system CA; default context works,
+                # keep standard hostname verification unless explicitly disabled
+                pass
+            self.conn = pg8000.dbapi.connect(
+                user=user,
+                password=password,
+                host=host,
+                port=port,
+                database=database,
+                ssl_context=ssl_ctx,
+                timeout=15,
+            )
+        else:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+            EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+            self.conn.row_factory = sqlite3.Row
+            self.conn.execute("PRAGMA journal_mode=WAL;")
+            self.conn.execute("PRAGMA foreign_keys=ON;")
+
+    def _adapt_sql(self, sql: str) -> str:
+        if not self.is_pg:
+            return sql
+        return sql.replace("?", "%s")
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
+        cur = self.conn.cursor()
+        cur.execute(self._adapt_sql(sql), tuple(params))
+        return cur
+
+    def executemany(self, sql: str, seq_of_params: list[tuple[Any, ...]]) -> None:
+        if not seq_of_params:
+            return
+        cur = self.conn.cursor()
+        cur.executemany(self._adapt_sql(sql), seq_of_params)
+
+    def insert_returning_id(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> int:
+        if self.is_pg:
+            cur = self.conn.cursor()
+            cur.execute(self._adapt_sql(sql + " RETURNING id"), tuple(params))
+            row = cur.fetchone()
+            return int(row[0]) if row else 0
+        cur = self.conn.execute(sql, tuple(params))
+        return int(cur.lastrowid or 0)
+
+    def fetchall(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> list[dict[str, Any]]:
+        cur = self.execute(sql, params)
+        rows = cur.fetchall()
+        if not self.is_pg:
+            return [dict(r) for r in rows]
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r)) for r in rows]
+
+    def fetchone(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Optional[dict[str, Any]]:
+        cur = self.execute(sql, params)
+        row = cur.fetchone()
+        if row is None:
+            return None
+        if not self.is_pg:
+            return dict(row)
+        cols = [d[0] for d in cur.description]
+        return dict(zip(cols, row))
+
+    def commit(self) -> None:
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
 
 
 def init_db() -> None:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            conn.executescript(
+            pk_auto = "SERIAL PRIMARY KEY" if db.is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+            stmts = [
                 """
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
-                );
-
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS projects (
                     id TEXT PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -75,11 +191,12 @@ def init_db() -> None:
                     error_message TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
-                );
-
+                )
+                """,
+                f"""
                 CREATE TABLE IF NOT EXISTS sources (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    project_id TEXT NOT NULL,
+                    id {pk_auto},
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                     cite_key TEXT NOT NULL,
                     source_type TEXT NOT NULL DEFAULT 'uploaded_file',
                     filename TEXT NOT NULL DEFAULT '',
@@ -95,28 +212,28 @@ def init_db() -> None:
                     sample_reason TEXT NOT NULL DEFAULT '',
                     headings_json TEXT NOT NULL DEFAULT '[]',
                     pages_json TEXT NOT NULL DEFAULT '[]',
-                    style_meta_json TEXT NOT NULL DEFAULT '{}',
+                    style_meta_json TEXT NOT NULL DEFAULT '{{}}',
                     include_in_references INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
-                );
-
+                    created_at TEXT NOT NULL
+                )
+                """,
+                f"""
                 CREATE TABLE IF NOT EXISTS evidence_cards (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    project_id TEXT NOT NULL,
+                    id {pk_auto},
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                     section_key TEXT NOT NULL,
                     cite_key TEXT NOT NULL,
                     page_ref TEXT NOT NULL DEFAULT '',
                     claim TEXT NOT NULL,
                     quote TEXT NOT NULL DEFAULT '',
                     data_points TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
-                );
-
+                    created_at TEXT NOT NULL
+                )
+                """,
+                f"""
                 CREATE TABLE IF NOT EXISTS sections (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    project_id TEXT NOT NULL,
+                    id {pk_auto},
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                     section_key TEXT NOT NULL,
                     chapter_number TEXT NOT NULL DEFAULT '',
                     chapter_title TEXT NOT NULL DEFAULT '',
@@ -129,25 +246,30 @@ def init_db() -> None:
                     rendered_md TEXT NOT NULL DEFAULT '',
                     word_count INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL DEFAULT 'pending',
-                    updated_at TEXT NOT NULL,
-                    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
-                );
-
+                    updated_at TEXT NOT NULL
+                )
+                """,
+                f"""
                 CREATE TABLE IF NOT EXISTS agent_logs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    project_id TEXT NOT NULL,
+                    id {pk_auto},
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                     department INTEGER NOT NULL,
                     agent_name TEXT NOT NULL,
                     level TEXT NOT NULL DEFAULT 'info',
                     message TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
-                );
-                """
-            )
-            conn.commit()
+                    created_at TEXT NOT NULL
+                )
+                """,
+                "CREATE INDEX IF NOT EXISTS idx_sources_project ON sources(project_id)",
+                "CREATE INDEX IF NOT EXISTS idx_evidence_project ON evidence_cards(project_id)",
+                "CREATE INDEX IF NOT EXISTS idx_sections_project ON sections(project_id)",
+                "CREATE INDEX IF NOT EXISTS idx_logs_project ON agent_logs(project_id)",
+            ]
+            for s in stmts:
+                db.execute(s)
+            db.commit()
         finally:
-            conn.close()
+            db.close()
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -166,31 +288,31 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 
 def get_settings() -> dict[str, Any]:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            rows = db.fetchall("SELECT key, value FROM settings")
             stored = {r["key"]: r["value"] for r in rows}
             merged = dict(DEFAULT_SETTINGS)
             merged.update(stored)
             return merged
         finally:
-            conn.close()
+            db.close()
 
 
 def save_settings(updates: dict[str, Any]) -> dict[str, Any]:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
             for k, v in updates.items():
                 if k in DEFAULT_SETTINGS and v is not None:
-                    conn.execute(
+                    db.execute(
                         "INSERT INTO settings (key, value) VALUES (?, ?) "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (k, str(v)),
                     )
-            conn.commit()
+            db.commit()
         finally:
-            conn.close()
+            db.close()
     return get_settings()
 
 
@@ -203,17 +325,16 @@ def add_log(
 ) -> dict[str, Any]:
     ts = now_iso()
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            cur = conn.execute(
+            log_id = db.insert_returning_id(
                 """
                 INSERT INTO agent_logs (project_id, department, agent_name, level, message, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (project_id, department, agent_name, level, message, ts),
             )
-            log_id = cur.lastrowid
-            conn.commit()
+            db.commit()
             return {
                 "id": log_id,
                 "project_id": project_id,
@@ -224,23 +345,22 @@ def add_log(
                 "created_at": ts,
             }
         finally:
-            conn.close()
+            db.close()
 
 
 def get_logs(project_id: str, after_id: int = 0) -> list[dict[str, Any]]:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            rows = conn.execute(
+            return db.fetchall(
                 "SELECT * FROM agent_logs WHERE project_id = ? AND id > ? ORDER BY id ASC",
                 (project_id, after_id),
-            ).fetchall()
-            return [dict(r) for r in rows]
+            )
         finally:
-            conn.close()
+            db.close()
 
 
-def _hydrate_project(row: sqlite3.Row) -> dict[str, Any]:
+def _hydrate_project(row: dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
     for field, fallback in (
         ("template_style_json", {}),
@@ -263,9 +383,9 @@ def _hydrate_project(row: sqlite3.Row) -> dict[str, Any]:
 def create_project(data: dict[str, Any]) -> dict[str, Any]:
     ts = now_iso()
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            conn.execute(
+            db.execute(
                 """
                 INSERT INTO projects (
                     id, title, doc_type, description, author_name, institution,
@@ -287,9 +407,9 @@ def create_project(data: dict[str, Any]) -> dict[str, Any]:
                     ts,
                 ),
             )
-            conn.commit()
+            db.commit()
         finally:
-            conn.close()
+            db.close()
     return get_project(data["id"])  # type: ignore[return-value]
 
 
@@ -315,64 +435,85 @@ def update_project(project_id: str, **fields: Any) -> Optional[dict[str, Any]]:
     cols = ", ".join(f"{col} = ?" for col in db_fields)
     vals = list(db_fields.values()) + [project_id]
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            conn.execute(f"UPDATE projects SET {cols} WHERE id = ?", vals)
-            conn.commit()
+            db.execute(f"UPDATE projects SET {cols} WHERE id = ?", vals)
+            db.commit()
         finally:
-            conn.close()
+            db.close()
     return get_project(project_id)
 
 
 def get_project(project_id: str) -> Optional[dict[str, Any]]:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            row = db.fetchone("SELECT * FROM projects WHERE id = ?", (project_id,))
             return _hydrate_project(row) if row else None
         finally:
-            conn.close()
+            db.close()
 
 
 def list_projects() -> list[dict[str, Any]]:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            rows = conn.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
+            rows = db.fetchall("SELECT * FROM projects ORDER BY updated_at DESC")
             return [_hydrate_project(r) for r in rows]
         finally:
-            conn.close()
+            db.close()
+
+
+def get_workspace_stats() -> dict[str, Any]:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            total_projects = (db.fetchone("SELECT COUNT(*) AS c FROM projects") or {}).get("c", 0)
+            completed_projects = (
+                db.fetchone("SELECT COUNT(*) AS c FROM projects WHERE status = 'completed'") or {}
+            ).get("c", 0)
+            total_words = (
+                db.fetchone("SELECT COALESCE(SUM(word_count), 0) AS w FROM sections") or {}
+            ).get("w", 0)
+            total_sources = (db.fetchone("SELECT COUNT(*) AS c FROM sources") or {}).get("c", 0)
+            return {
+                "total_projects": int(total_projects or 0),
+                "completed_projects": int(completed_projects or 0),
+                "total_words": int(total_words or 0),
+                "total_sources": int(total_sources or 0),
+            }
+        finally:
+            db.close()
 
 
 def delete_project(project_id: str) -> None:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
-            conn.commit()
+            db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+            db.commit()
         finally:
-            conn.close()
+            db.close()
 
 
 def next_cite_key(project_id: str) -> str:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            cnt = conn.execute(
-                "SELECT COUNT(*) AS c FROM sources WHERE project_id = ?", (project_id,)
-            ).fetchone()["c"]
+            row = db.fetchone("SELECT COUNT(*) AS c FROM sources WHERE project_id = ?", (project_id,))
+            cnt = int(row["c"]) if row else 0
             return f"SRC-{cnt + 1:02d}"
         finally:
-            conn.close()
+            db.close()
 
 
 def add_source(project_id: str, data: dict[str, Any]) -> dict[str, Any]:
     ts = now_iso()
     cite_key = data.get("cite_key") or next_cite_key(project_id)
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            cur = conn.execute(
+            source_id = db.insert_returning_id(
                 """
                 INSERT INTO sources (
                     project_id, cite_key, source_type, filename, file_path,
@@ -403,14 +544,13 @@ def add_source(project_id: str, data: dict[str, Any]) -> dict[str, Any]:
                     ts,
                 ),
             )
-            source_id = cur.lastrowid
-            conn.commit()
+            db.commit()
         finally:
-            conn.close()
+            db.close()
     return get_source(source_id)  # type: ignore[return-value]
 
 
-def _hydrate_source(row: sqlite3.Row, include_pages: bool = True) -> dict[str, Any]:
+def _hydrate_source(row: dict[str, Any], include_pages: bool = True) -> dict[str, Any]:
     d = dict(row)
     d["authors"] = json.loads(d.pop("authors_json", "[]") or "[]")
     d["headings"] = json.loads(d.pop("headings_json", "[]") or "[]")
@@ -426,25 +566,25 @@ def _hydrate_source(row: sqlite3.Row, include_pages: bool = True) -> dict[str, A
 
 def get_source(source_id: int, include_pages: bool = True) -> Optional[dict[str, Any]]:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            row = conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
+            row = db.fetchone("SELECT * FROM sources WHERE id = ?", (source_id,))
             return _hydrate_source(row, include_pages=include_pages) if row else None
         finally:
-            conn.close()
+            db.close()
 
 
 def list_sources(project_id: str, include_pages: bool = False) -> list[dict[str, Any]]:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            rows = conn.execute(
+            rows = db.fetchall(
                 "SELECT * FROM sources WHERE project_id = ? ORDER BY id ASC",
                 (project_id,),
-            ).fetchall()
+            )
             return [_hydrate_source(r, include_pages=include_pages) for r in rows]
         finally:
-            conn.close()
+            db.close()
 
 
 def update_source(source_id: int, **fields: Any) -> None:
@@ -461,22 +601,32 @@ def update_source(source_id: int, **fields: Any) -> None:
     cols = ", ".join(f"{c} = ?" for c in db_fields)
     vals = list(db_fields.values()) + [source_id]
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            conn.execute(f"UPDATE sources SET {cols} WHERE id = ?", vals)
-            conn.commit()
+            db.execute(f"UPDATE sources SET {cols} WHERE id = ?", vals)
+            db.commit()
         finally:
-            conn.close()
+            db.close()
+
+
+def delete_source(source_id: int) -> None:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            db.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+            db.commit()
+        finally:
+            db.close()
 
 
 def clear_evidence(project_id: str) -> None:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            conn.execute("DELETE FROM evidence_cards WHERE project_id = ?", (project_id,))
-            conn.commit()
+            db.execute("DELETE FROM evidence_cards WHERE project_id = ?", (project_id,))
+            db.commit()
         finally:
-            conn.close()
+            db.close()
 
 
 def add_evidence_cards(project_id: str, cards: list[dict[str, Any]]) -> None:
@@ -484,9 +634,9 @@ def add_evidence_cards(project_id: str, cards: list[dict[str, Any]]) -> None:
         return
     ts = now_iso()
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            conn.executemany(
+            db.executemany(
                 """
                 INSERT INTO evidence_cards (
                     project_id, section_key, cite_key, page_ref, claim, quote, data_points, created_at
@@ -507,28 +657,26 @@ def add_evidence_cards(project_id: str, cards: list[dict[str, Any]]) -> None:
                     if c.get("claim")
                 ],
             )
-            conn.commit()
+            db.commit()
         finally:
-            conn.close()
+            db.close()
 
 
 def list_evidence_cards(project_id: str, section_key: Optional[str] = None) -> list[dict[str, Any]]:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
             if section_key:
-                rows = conn.execute(
+                return db.fetchall(
                     "SELECT * FROM evidence_cards WHERE project_id = ? AND section_key = ? ORDER BY id ASC",
                     (project_id, section_key),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM evidence_cards WHERE project_id = ? ORDER BY id ASC",
-                    (project_id,),
-                ).fetchall()
-            return [dict(r) for r in rows]
+                )
+            return db.fetchall(
+                "SELECT * FROM evidence_cards WHERE project_id = ? ORDER BY id ASC",
+                (project_id,),
+            )
         finally:
-            conn.close()
+            db.close()
 
 
 def sync_sections_from_outline(project_id: str, outline: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -590,10 +738,10 @@ def sync_sections_from_outline(project_id: str, outline: list[dict[str, Any]]) -
                 order_idx += 1
 
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            conn.execute("DELETE FROM sections WHERE project_id = ?", (project_id,))
-            conn.executemany(
+            db.execute("DELETE FROM sections WHERE project_id = ?", (project_id,))
+            db.executemany(
                 """
                 INSERT INTO sections (
                     project_id, section_key, chapter_number, chapter_title,
@@ -603,23 +751,22 @@ def sync_sections_from_outline(project_id: str, outline: list[dict[str, Any]]) -
                 """,
                 rows_to_insert,
             )
-            conn.commit()
+            db.commit()
         finally:
-            conn.close()
+            db.close()
     return list_sections(project_id)
 
 
 def list_sections(project_id: str) -> list[dict[str, Any]]:
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            rows = conn.execute(
+            return db.fetchall(
                 "SELECT * FROM sections WHERE project_id = ? ORDER BY order_index ASC",
                 (project_id,),
-            ).fetchall()
-            return [dict(r) for r in rows]
+            )
         finally:
-            conn.close()
+            db.close()
 
 
 def update_section_by_key(project_id: str, section_key: str, **fields: Any) -> None:
@@ -629,24 +776,22 @@ def update_section_by_key(project_id: str, section_key: str, **fields: Any) -> N
     cols = ", ".join(f"{k} = ?" for k in fields)
     vals = list(fields.values()) + [project_id, section_key]
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            conn.execute(
+            db.execute(
                 f"UPDATE sections SET {cols} WHERE project_id = ? AND section_key = ?",
                 vals,
             )
-            conn.commit()
+            db.commit()
         finally:
-            conn.close()
+            db.close()
 
 
 def export_project_snapshot(project_id: str) -> Optional[dict[str, Any]]:
-    """Exports full project state so browser localStorage can guard against serverless /tmp resets."""
     proj = get_project(project_id)
     if not proj:
         return None
     sources = list_sources(project_id, include_pages=True)
-    # Trim ultra-large page arrays per source when snapshotting to browser storage
     compact_sources = []
     for s in sources:
         sc = dict(s)
@@ -663,7 +808,6 @@ def export_project_snapshot(project_id: str) -> Optional[dict[str, Any]]:
 
 
 def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Re-hydrates a project into SQLite if a Vercel serverless instance cold-started."""
     proj = snapshot.get("project")
     if not proj or not proj.get("id"):
         return None
@@ -674,11 +818,11 @@ def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any
 
     ts = now_iso()
     with _db_lock:
-        conn = get_conn()
+        db = _DBSession()
         try:
-            conn.execute(
+            db.execute(
                 """
-                INSERT OR REPLACE INTO projects (
+                INSERT INTO projects (
                     id, title, doc_type, description, author_name, institution,
                     citation_style, target_length, auto_search, status,
                     current_department, detected_sample_source_id, use_sample_outline,
@@ -686,6 +830,7 @@ def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any
                     bibliography_json, qa_report_json, docx_path, pdf_path,
                     error_message, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
+                ON CONFLICT(id) DO NOTHING
                 """,
                 (
                     pid,
@@ -715,7 +860,7 @@ def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any
             id_remap: dict[int, int] = {}
             for s in snapshot.get("sources") or []:
                 old_id = s.get("id")
-                cur = conn.execute(
+                new_id = db.insert_returning_id(
                     """
                     INSERT INTO sources (
                         project_id, cite_key, source_type, filename, file_path,
@@ -745,18 +890,18 @@ def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any
                         s.get("created_at") or ts,
                     ),
                 )
-                if old_id is not None and cur.lastrowid is not None:
-                    id_remap[int(old_id)] = int(cur.lastrowid)
+                if old_id is not None and new_id:
+                    id_remap[int(old_id)] = int(new_id)
 
             old_sample_id = proj.get("detected_sample_source_id")
             if old_sample_id and int(old_sample_id) in id_remap:
-                conn.execute(
+                db.execute(
                     "UPDATE projects SET detected_sample_source_id = ? WHERE id = ?",
                     (id_remap[int(old_sample_id)], pid),
                 )
 
             for sec in snapshot.get("sections") or []:
-                conn.execute(
+                db.execute(
                     """
                     INSERT INTO sections (
                         project_id, section_key, chapter_number, chapter_title,
@@ -783,7 +928,7 @@ def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any
                 )
 
             for ev in snapshot.get("evidence") or []:
-                conn.execute(
+                db.execute(
                     """
                     INSERT INTO evidence_cards (
                         project_id, section_key, cite_key, page_ref, claim, quote, data_points, created_at
@@ -802,7 +947,7 @@ def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any
                 )
 
             for lg in snapshot.get("logs") or []:
-                conn.execute(
+                db.execute(
                     """
                     INSERT INTO agent_logs (project_id, department, agent_name, level, message, created_at)
                     VALUES (?, ?, ?, ?, ?, ?)
@@ -817,7 +962,7 @@ def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any
                     ),
                 )
 
-            conn.commit()
+            db.commit()
         finally:
-            conn.close()
+            db.close()
     return get_project(pid)
