@@ -1,4 +1,4 @@
-"""FastAPI application serving the AI Report & Thesis Company (Local + Vercel Serverless ready)."""
+"""FastAPI application for ScholarStudio AI PRO with JWT Auth, RBAC (Admin/User), Per-User API Keys & PostgreSQL/SQLite."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ import re
 import shutil
 import uuid
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -25,32 +25,42 @@ from backend.agents.orchestrator import (
 )
 from backend.agents.pm_agent import refine_outline_with_feedback
 from backend.agents.qa_formatter import compile_citations_and_export
+from backend.auth import create_access_token, decode_access_token, hash_password, verify_password
 from backend.database import (
     IS_SERVERLESS,
     UPLOADS_DIR,
     add_log,
     add_source,
+    count_users,
     create_project,
+    create_user,
     delete_project,
     delete_source,
+    delete_user_by_id,
     export_project_snapshot,
     get_db_info,
+    get_global_admin_stats,
     get_logs,
     get_project,
-    get_settings,
     get_source,
+    get_user_by_email,
+    get_user_by_id,
+    get_user_settings,
     get_workspace_stats,
     init_db,
+    list_all_users_with_stats,
     list_evidence_cards,
     list_projects,
     list_sections,
     list_sources,
     restore_project_snapshot,
-    save_settings,
+    save_user_settings,
     sync_sections_from_outline,
+    touch_user_login,
     update_project,
     update_section_by_key,
     update_source,
+    update_user_admin,
 )
 from backend.llm_gateway import LLMGateway
 from backend.parsers.doc_parser import parse_uploaded_file
@@ -58,12 +68,11 @@ from backend.parsers.doc_parser import parse_uploaded_file
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
-# Ensure SQLite tables exist even if ASGI startup lifecycle is skipped in serverless environments
 init_db()
 
 app = FastAPI(
-    title="ScholarStudio — Công ty AI Viết Báo Cáo & Luận Văn",
-    version="1.1.0",
+    title="ScholarStudio PRO — Hệ thống Đa Tác tử Viết Báo Cáo & Luận Văn",
+    version="2.0.0",
     redirect_slashes=False,
 )
 
@@ -73,6 +82,23 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ==================== SCHEMAS ====================
+class RegisterPayload(BaseModel):
+    email: str
+    full_name: str
+    password: str
+
+
+class LoginPayload(BaseModel):
+    email: str
+    password: str
+
+
+class AdminUserUpdatePayload(BaseModel):
+    role: Optional[str] = None
+    is_active: Optional[bool] = None
 
 
 class SettingsPayload(BaseModel):
@@ -120,6 +146,48 @@ class SourceUpdatePayload(BaseModel):
     include_in_references: bool | None = None
 
 
+# ==================== AUTH & RBAC DEPENDENCIES ====================
+def _extract_bearer_token(request: Request) -> str:
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip()
+    q_tok = (request.query_params.get("token") or "").strip()
+    if q_tok:
+        return q_tok
+    return ""
+
+
+def get_current_user(request: Request) -> dict[str, Any]:
+    token = _extract_bearer_token(request)
+    if not token:
+        raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để sử dụng hệ thống.")
+    payload = decode_access_token(token)
+    if not payload or not payload.get("sub"):
+        raise HTTPException(status_code=401, detail="Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.")
+    user = get_user_by_id(str(payload["sub"]))
+    if not user:
+        raise HTTPException(status_code=401, detail="Tài khoản không tồn tại.")
+    if not user.get("is_active", True):
+        raise HTTPException(status_code=403, detail="Tài khoản của bạn đã bị Quản trị viên tạm khóa.")
+    return user
+
+
+def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Bạn không có quyền Quản trị viên (Admin) để thực hiện thao tác này.")
+    return user
+
+
+def _assert_project_access(project_id: str, user: dict[str, Any]) -> dict[str, Any]:
+    proj = get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    owner_id = proj.get("user_id") or ""
+    if owner_id != user["id"] and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Bạn không có quyền truy cập dự án của tài khoản khác.")
+    return proj
+
+
 def _build_bundle(project_id: str) -> dict[str, Any]:
     proj = get_project(project_id)
     if not proj:
@@ -146,36 +214,145 @@ def _build_bundle(project_id: str) -> dict[str, Any]:
     }
 
 
-def _merge_runtime_settings(override: dict[str, Any] | None) -> dict[str, Any]:
-    merged = get_settings()
+def _merge_user_runtime_settings(user: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
+    merged = get_user_settings(user["id"])
     if override:
         for k, v in override.items():
             if v is not None and v != "":
                 merged[k] = v
+    # Mỗi user dùng API Key riêng; chỉ Admin mới được tùy chọn fallback env key nếu chưa nhập tay
+    merged["_allow_env_fallback"] = user.get("role") == "admin"
     return merged
 
 
+# ==================== PUBLIC HEALTH & AUTH ROUTES ====================
+@app.get("/api/health")
+def api_health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "db": get_db_info(),
+        "is_serverless": IS_SERVERLESS,
+    }
+
+
+@app.post("/api/auth/register")
+def api_register(payload: RegisterPayload) -> dict[str, Any]:
+    email = payload.email.strip().lower()
+    full_name = payload.full_name.strip()
+    password = payload.password or ""
+
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        raise HTTPException(status_code=400, detail="Địa chỉ email không hợp lệ.")
+    if len(full_name) < 2:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập họ tên đầy đủ (tối thiểu 2 ký tự).")
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 6 ký tự.")
+    if get_user_by_email(email):
+        raise HTTPException(status_code=409, detail="Email này đã được đăng ký. Vui lòng chuyển sang tab Đăng nhập.")
+
+    admin_email_env = (os.environ.get("ADMIN_EMAIL") or "").strip().lower()
+    is_first = count_users() == 0
+    role = "admin" if (is_first or (admin_email_env and email == admin_email_env)) else "user"
+
+    user_id = uuid.uuid4().hex[:14]
+    user = create_user(
+        user_id=user_id,
+        email=email,
+        full_name=full_name,
+        password_hash=hash_password(password),
+        role=role,
+    )
+    token = create_access_token(user["id"], user["email"], user["role"])
+    return {"token": token, "user": user, "db": get_db_info()}
+
+
+@app.post("/api/auth/login")
+def api_login(payload: LoginPayload) -> dict[str, Any]:
+    email = payload.email.strip().lower()
+    user_with_hash = get_user_by_email(email, include_hash=True)
+    if not user_with_hash or not verify_password(payload.password or "", user_with_hash.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Email hoặc mật khẩu không chính xác.")
+    if not user_with_hash.get("is_active", True):
+        raise HTTPException(status_code=403, detail="Tài khoản của bạn đã bị Quản trị viên tạm khóa.")
+
+    touch_user_login(user_with_hash["id"])
+    user = get_user_by_id(user_with_hash["id"]) or user_with_hash
+    user.pop("password_hash", None)
+    token = create_access_token(user["id"], user["email"], user["role"])
+    return {"token": token, "user": user, "db": get_db_info()}
+
+
+@app.get("/api/auth/me")
+def api_me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    return {"user": user, "db": get_db_info(), "is_serverless": IS_SERVERLESS}
+
+
+# ==================== ADMIN ROUTES ====================
+@app.get("/api/admin/overview")
+def api_admin_overview(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    return {
+        "stats": get_global_admin_stats(),
+        "users": list_all_users_with_stats(),
+        "db": get_db_info(),
+    }
+
+
+@app.patch("/api/admin/users/{target_user_id}")
+def api_admin_update_user(
+    target_user_id: str,
+    payload: AdminUserUpdatePayload,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    target = get_user_by_id(target_user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản.")
+    if target_user_id == admin["id"]:
+        if payload.is_active is False:
+            raise HTTPException(status_code=400, detail="Bạn không thể tự khóa tài khoản Admin của chính mình.")
+        if payload.role and payload.role != "admin":
+            raise HTTPException(status_code=400, detail="Bạn không thể tự hạ quyền Admin của chính mình.")
+
+    updated = update_user_admin(target_user_id, role=payload.role, is_active=payload.is_active)
+    return {"ok": True, "user": updated}
+
+
+@app.delete("/api/admin/users/{target_user_id}")
+def api_admin_delete_user(
+    target_user_id: str,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    if target_user_id == admin["id"]:
+        raise HTTPException(status_code=400, detail="Bạn không thể tự xóa tài khoản Admin của chính mình.")
+    target = get_user_by_id(target_user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản.")
+    delete_user_by_id(target_user_id)
+    return {"ok": True}
+
+
+# ==================== PER-USER AI SETTINGS ROUTES ====================
 @app.get("/api/settings")
-def api_get_settings() -> dict[str, Any]:
-    s = get_settings()
+def api_get_settings(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    s = get_user_settings(user["id"])
+    is_admin = user.get("role") == "admin"
     return {
         **s,
         "is_serverless": IS_SERVERLESS,
-        "has_env_gemini_key": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
-        "has_env_openai_key": bool(os.environ.get("OPENAI_API_KEY")),
+        "has_env_gemini_key": is_admin and bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
+        "has_env_openai_key": is_admin and bool(os.environ.get("OPENAI_API_KEY")),
     }
 
 
 @app.post("/api/settings")
-def api_save_settings(payload: SettingsPayload) -> dict[str, Any]:
+def api_save_settings(payload: SettingsPayload, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     updates = payload.model_dump(exclude_none=True)
-    saved = save_settings(updates)
+    saved = save_user_settings(user["id"], updates)
     return {"ok": True, "settings": saved}
 
 
 @app.post("/api/settings/test")
-def api_test_settings(payload: SettingsPayload) -> dict[str, Any]:
-    merged = _merge_runtime_settings(payload.model_dump(exclude_none=True))
+def api_test_settings(payload: SettingsPayload, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    merged = _merge_user_runtime_settings(user, payload.model_dump(exclude_none=True))
     try:
         gw = LLMGateway(settings_override=merged)
         return gw.test_connection()
@@ -183,23 +360,14 @@ def api_test_settings(payload: SettingsPayload) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/api/health")
-def api_health() -> dict[str, Any]:
-    return {
-        "ok": True,
-        "db": get_db_info(),
-        "is_serverless": IS_SERVERLESS,
-        "stats": get_workspace_stats(),
-    }
-
-
+# ==================== PROJECT ROUTES (USER-SCOPED) ====================
 @app.get("/api/projects")
-def api_list_projects() -> dict[str, Any]:
+def api_list_projects(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     return {
-        "projects": list_projects(),
+        "projects": list_projects(user_id=user["id"]),
         "is_serverless": IS_SERVERLESS,
         "db": get_db_info(),
-        "stats": get_workspace_stats(),
+        "stats": get_workspace_stats(user_id=user["id"]),
     }
 
 
@@ -216,6 +384,7 @@ async def api_create_project(
     explicit_sample_names: str = Form("[]"),
     defer_start: bool = Form(False),
     files: List[UploadFile] = File(default=[]),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     if not title.strip():
         raise HTTPException(status_code=400, detail="Vui lòng nhập tên chủ đề / đề tài báo cáo.")
@@ -224,10 +393,11 @@ async def api_create_project(
     create_project(
         {
             "id": project_id,
+            "user_id": user["id"],
             "title": title.strip(),
             "doc_type": doc_type,
             "description": description.strip(),
-            "author_name": author_name.strip(),
+            "author_name": author_name.strip() or user.get("full_name", ""),
             "institution": institution.strip(),
             "citation_style": citation_style,
             "target_length": target_length,
@@ -253,7 +423,7 @@ async def api_create_project(
             _ingest_uploaded_file(project_id, dest, safe_name in explicit_samples)
 
     if not defer_start:
-        execute_next_step(project_id)
+        execute_next_step(project_id, settings_override=_merge_user_runtime_settings(user, None))
 
     return _build_bundle(project_id)
 
@@ -302,10 +472,9 @@ async def api_upload_single_file(
     project_id: str,
     is_sample: bool = Form(False),
     file: UploadFile = File(...),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    _assert_project_access(project_id, user)
     if not file.filename:
         raise HTTPException(status_code=400, detail="Tên file không hợp lệ.")
 
@@ -321,25 +490,31 @@ async def api_upload_single_file(
 
 
 @app.post("/api/projects/restore")
-def api_restore_project(snapshot: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    restored = restore_project_snapshot(snapshot)
+def api_restore_project(
+    snapshot: dict[str, Any] = Body(...),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    restored = restore_project_snapshot(snapshot, owner_user_id=user["id"])
     if not restored:
         raise HTTPException(status_code=400, detail="Dữ liệu khôi phục không hợp lệ.")
+    _assert_project_access(restored["id"], user)
     return _build_bundle(restored["id"])
 
 
 @app.get("/api/projects/{project_id}")
-def api_get_project_bundle(project_id: str) -> dict[str, Any]:
+def api_get_project_bundle(project_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     return _build_bundle(project_id)
 
 
 @app.post("/api/projects/{project_id}/run-step")
-def api_run_next_step(project_id: str, payload: StepPayload | None = None) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
-
-    merged_settings = _merge_runtime_settings(payload.settings_override if payload else None)
+def api_run_next_step(
+    project_id: str,
+    payload: StepPayload | None = None,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
+    merged_settings = _merge_user_runtime_settings(user, payload.settings_override if payload else None)
     step_info = execute_next_step(project_id, settings_override=merged_settings)
     bundle = _build_bundle(project_id)
     return {
@@ -349,11 +524,12 @@ def api_run_next_step(project_id: str, payload: StepPayload | None = None) -> di
 
 
 @app.post("/api/projects/{project_id}/sample-choice")
-def api_sample_choice(project_id: str, payload: SampleChoicePayload) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
-
+def api_sample_choice(
+    project_id: str,
+    payload: SampleChoicePayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     prepare_sample_choice(
         project_id=project_id,
         use_sample=payload.use_sample,
@@ -363,25 +539,28 @@ def api_sample_choice(project_id: str, payload: SampleChoicePayload) -> dict[str
 
 
 @app.put("/api/projects/{project_id}/outline")
-def api_save_outline(project_id: str, payload: OutlineSavePayload) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
-
+def api_save_outline(
+    project_id: str,
+    payload: OutlineSavePayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     update_project(project_id, outline=payload.outline)
     sync_sections_from_outline(project_id, payload.outline)
     return _build_bundle(project_id)
 
 
 @app.post("/api/projects/{project_id}/outline/refine")
-def api_refine_outline(project_id: str, payload: OutlineRefinePayload) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+def api_refine_outline(
+    project_id: str,
+    payload: OutlineRefinePayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     if not payload.feedback.strip():
         raise HTTPException(status_code=400, detail="Vui lòng nhập yêu cầu chỉnh sửa sườn bài.")
     try:
-        merged = _merge_runtime_settings(payload.settings_override)
+        merged = _merge_user_runtime_settings(user, payload.settings_override)
         llm = LLMGateway(settings_override=merged)
         new_outline = refine_outline_with_feedback(
             project_id=project_id,
@@ -397,10 +576,12 @@ def api_refine_outline(project_id: str, payload: OutlineRefinePayload) -> dict[s
 
 
 @app.post("/api/projects/{project_id}/confirm-outline")
-def api_confirm_outline(project_id: str, payload: OutlineSavePayload) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+def api_confirm_outline(
+    project_id: str,
+    payload: OutlineSavePayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     if not payload.outline:
         raise HTTPException(status_code=400, detail="Sườn bài chưa có chương/mục nào.")
 
@@ -409,21 +590,19 @@ def api_confirm_outline(project_id: str, payload: OutlineSavePayload) -> dict[st
 
 
 @app.post("/api/projects/{project_id}/retry")
-def api_retry_project(project_id: str) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
-
+def api_retry_project(project_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     prepare_retry(project_id)
     return _build_bundle(project_id)
 
 
 @app.put("/api/projects/{project_id}/section")
-def api_update_section_text(project_id: str, payload: SectionEditPayload) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
-
+def api_update_section_text(
+    project_id: str,
+    payload: SectionEditPayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     update_section_by_key(project_id, payload.section_key, content_md=payload.content_md)
     compile_citations_and_export(project_id, log_activity=False)
     add_log(
@@ -437,10 +616,12 @@ def api_update_section_text(project_id: str, payload: SectionEditPayload) -> dic
 
 
 @app.post("/api/projects/{project_id}/rebuild-exports")
-def api_rebuild_exports(project_id: str, citation_style: str | None = None) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+def api_rebuild_exports(
+    project_id: str,
+    citation_style: str | None = None,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     if citation_style in ("apa7", "ieee", "vn_moet"):
         update_project(project_id, citation_style=citation_style)
     compile_citations_and_export(project_id, log_activity=True)
@@ -448,10 +629,13 @@ def api_rebuild_exports(project_id: str, citation_style: str | None = None) -> d
 
 
 @app.patch("/api/projects/{project_id}/sources/{source_id}")
-def api_update_source(project_id: str, source_id: int, payload: SourceUpdatePayload) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+def api_update_source(
+    project_id: str,
+    source_id: int,
+    payload: SourceUpdatePayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     src = get_source(source_id, include_pages=False)
     if not src or src["project_id"] != project_id:
         raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
@@ -463,10 +647,12 @@ def api_update_source(project_id: str, source_id: int, payload: SourceUpdatePayl
 
 
 @app.delete("/api/projects/{project_id}/sources/{source_id}")
-def api_delete_source(project_id: str, source_id: int) -> dict[str, Any]:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+def api_delete_source(
+    project_id: str,
+    source_id: int,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     src = get_source(source_id, include_pages=False)
     if not src or src["project_id"] != project_id:
         raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
@@ -475,10 +661,12 @@ def api_delete_source(project_id: str, source_id: int) -> dict[str, Any]:
 
 
 @app.get("/api/projects/{project_id}/download/{fmt}")
-def api_download_export(project_id: str, fmt: str) -> Response:
-    proj = get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+def api_download_export(
+    project_id: str,
+    fmt: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> Response:
+    proj = _assert_project_access(project_id, user)
 
     fmt_clean = fmt.lower().strip()
     slug_title = re.sub(r'[\\/*?:"<>|]+', "", proj["title"])[:65].strip() or "Bao_Cao"
@@ -505,11 +693,15 @@ def api_download_export(project_id: str, fmt: str) -> Response:
             parts.append("\n## TÀI LIỆU THAM KHẢO\n")
             for b in bib:
                 parts.append(f"- {b['formatted']}\n")
+        from urllib.parse import quote
+
         md_bytes = "\n".join(parts).encode("utf-8")
         return Response(
             content=md_bytes,
             media_type="text/markdown; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{slug_title}.md"'},
+            headers={
+                "Content-Disposition": f"attachment; filename=\"Bao_Cao.md\"; filename*=UTF-8''{quote(f'{slug_title}.md')}"
+            },
         )
 
     if fmt_clean == "docx":
@@ -521,7 +713,7 @@ def api_download_export(project_id: str, fmt: str) -> Response:
         media = "application/pdf"
         ext = "pdf"
     else:
-        raise HTTPException(status_code=400, detail="Định dạng tải về không hợp lệ (chỉ hỗ trợ docx hoặc pdf).")
+        raise HTTPException(status_code=400, detail="Định dạng tải về không hợp lệ (chỉ hỗ trợ docx, pdf hoặc md).")
 
     if not path_str or not Path(path_str).exists():
         proj = compile_citations_and_export(project_id, log_activity=False)
@@ -531,7 +723,6 @@ def api_download_export(project_id: str, fmt: str) -> Response:
     if not fpath.exists():
         raise HTTPException(status_code=404, detail="Chưa có file xuất bản cho dự án này.")
 
-    slug_title = re.sub(r'[\\/*?:"<>|]+', "", proj["title"])[:65].strip() or "Bao_Cao"
     return FileResponse(
         path=str(fpath),
         media_type=media,
@@ -540,7 +731,8 @@ def api_download_export(project_id: str, fmt: str) -> Response:
 
 
 @app.delete("/api/projects/{project_id}")
-def api_delete_project(project_id: str) -> dict[str, Any]:
+def api_delete_project(project_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    _assert_project_access(project_id, user)
     delete_project(project_id)
     shutil.rmtree(UPLOADS_DIR / project_id, ignore_errors=True)
     return {"ok": True}

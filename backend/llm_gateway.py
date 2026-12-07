@@ -69,15 +69,13 @@ class LLMGateway:
         return "mock-model"
 
     def _get_gemini_client(self) -> genai.Client:
-        api_key = (
-            self.settings.get("gemini_api_key")
-            or os.environ.get("GEMINI_API_KEY")
-            or os.environ.get("GOOGLE_API_KEY")
-            or ""
-        ).strip()
+        allow_env = bool(self.settings.get("_allow_env_fallback", False))
+        api_key = (self.settings.get("gemini_api_key") or "").strip()
+        if not api_key and allow_env:
+            api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
         if not api_key:
             raise LLMConfigurationError(
-                "Chưa cấu hình Gemini API Key. Vui lòng bấm nút 'Cài đặt AI' ở góc phải màn hình để nhập khóa API."
+                "Tài khoản của bạn chưa cấu hình Gemini API Key. Vui lòng bấm nút 'Cấu hình Nguồn AI' ở góc dưới bên trái để nhập khóa API riêng của bạn."
             )
         return genai.Client(api_key=api_key)
 
@@ -86,14 +84,13 @@ class LLMGateway:
             base_url = (self.settings.get("ollama_base_url") or "http://localhost:11434/v1").strip()
             return OpenAI(api_key="ollama", base_url=base_url)
 
-        api_key = (
-            self.settings.get("openai_api_key")
-            or os.environ.get("OPENAI_API_KEY")
-            or ""
-        ).strip()
+        allow_env = bool(self.settings.get("_allow_env_fallback", False))
+        api_key = (self.settings.get("openai_api_key") or "").strip()
+        if not api_key and allow_env:
+            api_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
         if not api_key:
             raise LLMConfigurationError(
-                "Chưa cấu hình OpenAI API Key. Vui lòng mở mục 'Cài đặt AI' trên giao diện Web để nhập khóa API."
+                "Tài khoản của bạn chưa cấu hình OpenAI API Key. Vui lòng mở mục 'Cấu hình Nguồn AI' trên giao diện Web để nhập khóa API riêng của bạn."
             )
         base_url = (self.settings.get("openai_base_url") or "https://api.openai.com/v1").strip()
         return OpenAI(api_key=api_key, base_url=base_url)

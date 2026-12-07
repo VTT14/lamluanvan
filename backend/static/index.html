@@ -10,7 +10,58 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- AUTH SCREEN (LOGIN / REGISTER) -->
+  <div id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="auth-logo">🏛️</div>
+        <h1>ScholarStudio <span class="brand-pro">PRO</span></h1>
+        <p>Hệ thống Đa Tác tử AI Viết Báo cáo & Luận văn Chuyên nghiệp</p>
+      </div>
+
+      <div class="auth-tabs">
+        <button id="tabAuthLogin" type="button" class="auth-tab active">Đăng nhập</button>
+        <button id="tabAuthRegister" type="button" class="auth-tab">Đăng ký tài khoản</button>
+      </div>
+
+      <div id="authErrorBox" class="auth-error hidden"></div>
+
+      <!-- LOGIN FORM -->
+      <form id="formLogin" class="auth-form">
+        <div class="form-group">
+          <label for="loginEmail">Email</label>
+          <input id="loginEmail" type="email" required placeholder="ban@email.com" autocomplete="email" />
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">Mật khẩu</label>
+          <input id="loginPassword" type="password" required placeholder="Nhập mật khẩu..." autocomplete="current-password" />
+        </div>
+        <button id="btnLoginSubmit" type="submit" class="btn btn-primary btn-full btn-lg">🔐 Đăng nhập</button>
+      </form>
+
+      <!-- REGISTER FORM -->
+      <form id="formRegister" class="auth-form hidden">
+        <div class="form-group">
+          <label for="regName">Họ và tên</label>
+          <input id="regName" type="text" required placeholder="Nguyễn Văn A" autocomplete="name" />
+        </div>
+        <div class="form-group">
+          <label for="regEmail">Email</label>
+          <input id="regEmail" type="email" required placeholder="ban@email.com" autocomplete="email" />
+        </div>
+        <div class="form-group">
+          <label for="regPassword">Mật khẩu (tối thiểu 6 ký tự)</label>
+          <input id="regPassword" type="password" required minlength="6" placeholder="Tạo mật khẩu..." autocomplete="new-password" />
+        </div>
+        <div class="auth-note">
+          💡 <strong>Lưu ý:</strong> Tài khoản đầu tiên đăng ký trên hệ thống sẽ tự động nhận quyền <strong>Quản trị viên (Admin)</strong>. Mỗi người dùng tự cấu hình API Key AI riêng sau khi đăng nhập.
+        </div>
+        <button id="btnRegSubmit" type="submit" class="btn btn-primary btn-full btn-lg">✨ Tạo tài khoản & Bắt đầu</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="appShell" class="app-shell hidden">
     <!-- SIDEBAR -->
     <aside class="sidebar">
       <div class="brand">
@@ -21,8 +72,22 @@
         </div>
       </div>
 
+      <!-- USER PROFILE CARD -->
+      <div class="user-profile-card">
+        <div id="userAvatar" class="user-avatar">A</div>
+        <div class="user-meta">
+          <div id="userDisplayName" class="user-name">Người dùng</div>
+          <div id="userRoleBadge" class="user-role-pill">Thành viên</div>
+        </div>
+        <button id="btnLogout" class="btn-logout" title="Đăng xuất">↪️</button>
+      </div>
+
       <button id="btnNewProject" class="btn btn-primary btn-full">
         <span>＋</span> Dự án Báo cáo / Luận văn mới
+      </button>
+
+      <button id="btnOpenAdmin" class="btn btn-admin-nav btn-full hidden">
+        <span>🛡️</span> Quản trị Hệ thống (Admin)
       </button>
 
       <div class="sidebar-search-wrap">
@@ -368,6 +433,72 @@
 
           <div id="manuscriptPaper" class="manuscript-paper">
             <div class="empty-hint">Bản thảo sẽ xuất hiện trực tiếp tại đây ngay khi Phòng Biên tập (Phòng 4) bắt đầu viết từng mục...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: ADMIN PANEL -->
+      <section id="viewAdmin" class="view-container hidden">
+        <div class="page-header">
+          <div>
+            <h1>🛡️ Quản trị Hệ thống & Phân quyền Người dùng</h1>
+            <p class="subtitle">Quản lý danh sách tài khoản, cấp/hạ quyền Admin, khóa hoặc mở khóa người dùng và theo dõi thống kê toàn hệ thống.</p>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-icon kpi-blue">👥</div>
+            <div>
+              <div id="admTotalUsers" class="kpi-val">0</div>
+              <div class="kpi-lbl">Tổng tài khoản</div>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-icon kpi-green">🟢</div>
+            <div>
+              <div id="admActiveUsers" class="kpi-val">0</div>
+              <div class="kpi-lbl">Đang hoạt động</div>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-icon kpi-purple">📁</div>
+            <div>
+              <div id="admTotalProjects" class="kpi-val">0</div>
+              <div class="kpi-lbl">Dự án toàn hệ thống</div>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-icon kpi-amber">✍️</div>
+            <div>
+              <div id="admTotalWords" class="kpi-val">0</div>
+              <div class="kpi-lbl">Tổng số từ đã tạo</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top: 20px;">
+          <div class="panel-header">
+            <div>
+              <h3>Danh sách Tài khoản Người dùng</h3>
+              <p class="muted-sm">Thay đổi vai trò hoặc trạng thái hoạt động có hiệu lực ngay lập tức.</p>
+            </div>
+            <button id="btnRefreshAdmin" class="btn btn-outline btn-sm">🔄 Làm mới</button>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Người dùng</th>
+                  <th>Vai trò</th>
+                  <th>Dự án / Số từ</th>
+                  <th>Trạng thái</th>
+                  <th>Ngày tham gia</th>
+                  <th style="text-align:right;">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="adminUsersTbody"></tbody>
+            </table>
           </div>
         </div>
       </section>

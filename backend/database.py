@@ -167,8 +167,29 @@ def init_db() -> None:
                 )
                 """,
                 """
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    full_name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'user',
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    last_login_at TEXT NOT NULL DEFAULT ''
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS user_settings (
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    PRIMARY KEY (user_id, key)
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS projects (
                     id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT '',
                     title TEXT NOT NULL,
                     doc_type TEXT NOT NULL DEFAULT 'thesis',
                     description TEXT NOT NULL DEFAULT '',
@@ -267,6 +288,17 @@ def init_db() -> None:
             ]
             for s in stmts:
                 db.execute(s)
+            # Safe migration for existing databases that were created before `user_id` existed on `projects`
+            try:
+                if db.is_pg:
+                    db.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT ''")
+                else:
+                    cols = [r["name"] for r in db.fetchall("PRAGMA table_info(projects)")]
+                    if "user_id" not in cols:
+                        db.execute("ALTER TABLE projects ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")
+            except Exception:
+                pass
+            db.execute("CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id)")
             db.commit()
         finally:
             db.close()
@@ -284,6 +316,213 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ollama_base_url": "http://localhost:11434/v1",
     "ollama_model": "qwen2.5:14b",
 }
+
+
+def get_system_secret(name: str) -> str:
+    """Gets or creates a persistent random secret stored in the `settings` table."""
+    import secrets
+
+    key = f"__sys_{name}"
+    with _db_lock:
+        db = _DBSession()
+        try:
+            row = db.fetchone("SELECT value FROM settings WHERE key = ?", (key,))
+            if row and row.get("value"):
+                return str(row["value"])
+            generated = secrets.token_urlsafe(48)
+            db.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+                (key, generated),
+            )
+            db.commit()
+            row2 = db.fetchone("SELECT value FROM settings WHERE key = ?", (key,))
+            return str(row2["value"]) if row2 else generated
+        finally:
+            db.close()
+
+
+def get_user_settings(user_id: str) -> dict[str, Any]:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            rows = db.fetchall(
+                "SELECT key, value FROM user_settings WHERE user_id = ?",
+                (user_id,),
+            )
+            stored = {r["key"]: r["value"] for r in rows}
+            merged = dict(DEFAULT_SETTINGS)
+            merged.update(stored)
+            return merged
+        finally:
+            db.close()
+
+
+def save_user_settings(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            for k, v in updates.items():
+                if k in DEFAULT_SETTINGS and v is not None:
+                    db.execute(
+                        "INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?) "
+                        "ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+                        (user_id, k, str(v)),
+                    )
+            db.commit()
+        finally:
+            db.close()
+    return get_user_settings(user_id)
+
+
+def _hydrate_user(row: dict[str, Any], include_hash: bool = False) -> dict[str, Any]:
+    d = dict(row)
+    d["is_active"] = bool(d.get("is_active", 1))
+    if not include_hash:
+        d.pop("password_hash", None)
+    return d
+
+
+def count_users() -> int:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            row = db.fetchone("SELECT COUNT(*) AS c FROM users")
+            return int(row["c"]) if row else 0
+        finally:
+            db.close()
+
+
+def create_user(user_id: str, email: str, full_name: str, password_hash: str, role: str = "user") -> dict[str, Any]:
+    ts = now_iso()
+    norm_email = email.strip().lower()
+    with _db_lock:
+        db = _DBSession()
+        try:
+            db.execute(
+                """
+                INSERT INTO users (id, email, full_name, password_hash, role, is_active, created_at, last_login_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (user_id, norm_email, full_name.strip(), password_hash, role, ts, ts),
+            )
+            if role == "admin":
+                db.execute("UPDATE projects SET user_id = ? WHERE user_id = ''", (user_id,))
+            db.commit()
+        finally:
+            db.close()
+    return get_user_by_id(user_id)  # type: ignore[return-value]
+
+
+def get_user_by_email(email: str, include_hash: bool = False) -> Optional[dict[str, Any]]:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            row = db.fetchone("SELECT * FROM users WHERE email = ?", (email.strip().lower(),))
+            return _hydrate_user(row, include_hash=include_hash) if row else None
+        finally:
+            db.close()
+
+
+def get_user_by_id(user_id: str, include_hash: bool = False) -> Optional[dict[str, Any]]:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            row = db.fetchone("SELECT * FROM users WHERE id = ?", (user_id,))
+            return _hydrate_user(row, include_hash=include_hash) if row else None
+        finally:
+            db.close()
+
+
+def touch_user_login(user_id: str) -> None:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            db.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now_iso(), user_id))
+            db.commit()
+        finally:
+            db.close()
+
+
+def list_all_users_with_stats() -> list[dict[str, Any]]:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            users = db.fetchall("SELECT * FROM users ORDER BY created_at ASC")
+            proj_counts = {
+                r["user_id"]: int(r["c"])
+                for r in db.fetchall("SELECT user_id, COUNT(*) AS c FROM projects GROUP BY user_id")
+            }
+            word_counts = {
+                r["user_id"]: int(r["w"] or 0)
+                for r in db.fetchall(
+                    "SELECT p.user_id, COALESCE(SUM(s.word_count), 0) AS w "
+                    "FROM projects p LEFT JOIN sections s ON s.project_id = p.id GROUP BY p.user_id"
+                )
+            }
+            out = []
+            for u in users:
+                hu = _hydrate_user(u, include_hash=False)
+                hu["project_count"] = proj_counts.get(hu["id"], 0)
+                hu["total_words"] = word_counts.get(hu["id"], 0)
+                out.append(hu)
+            return out
+        finally:
+            db.close()
+
+
+def update_user_admin(user_id: str, role: Optional[str] = None, is_active: Optional[bool] = None) -> Optional[dict[str, Any]]:
+    fields: dict[str, Any] = {}
+    if role in ("admin", "user"):
+        fields["role"] = role
+    if is_active is not None:
+        fields["is_active"] = 1 if is_active else 0
+    if not fields:
+        return get_user_by_id(user_id)
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    vals = list(fields.values()) + [user_id]
+    with _db_lock:
+        db = _DBSession()
+        try:
+            db.execute(f"UPDATE users SET {cols} WHERE id = ?", vals)
+            db.commit()
+        finally:
+            db.close()
+    return get_user_by_id(user_id)
+
+
+def delete_user_by_id(user_id: str) -> None:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            db.execute("DELETE FROM projects WHERE user_id = ?", (user_id,))
+            db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            db.commit()
+        finally:
+            db.close()
+
+
+def get_global_admin_stats() -> dict[str, Any]:
+    with _db_lock:
+        db = _DBSession()
+        try:
+            total_users = (db.fetchone("SELECT COUNT(*) AS c FROM users") or {}).get("c", 0)
+            active_users = (db.fetchone("SELECT COUNT(*) AS c FROM users WHERE is_active = 1") or {}).get("c", 0)
+            total_projects = (db.fetchone("SELECT COUNT(*) AS c FROM projects") or {}).get("c", 0)
+            completed_projects = (
+                db.fetchone("SELECT COUNT(*) AS c FROM projects WHERE status = 'completed'") or {}
+            ).get("c", 0)
+            total_words = (
+                db.fetchone("SELECT COALESCE(SUM(word_count), 0) AS w FROM sections") or {}
+            ).get("w", 0)
+            return {
+                "total_users": int(total_users or 0),
+                "active_users": int(active_users or 0),
+                "total_projects": int(total_projects or 0),
+                "completed_projects": int(completed_projects or 0),
+                "total_words": int(total_words or 0),
+            }
+        finally:
+            db.close()
 
 
 def get_settings() -> dict[str, Any]:
@@ -388,13 +627,14 @@ def create_project(data: dict[str, Any]) -> dict[str, Any]:
             db.execute(
                 """
                 INSERT INTO projects (
-                    id, title, doc_type, description, author_name, institution,
+                    id, user_id, title, doc_type, description, author_name, institution,
                     citation_style, target_length, auto_search, status,
                     current_department, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'created', 1, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created', 1, ?, ?)
                 """,
                 (
                     data["id"],
+                    data.get("user_id", ""),
                     data["title"],
                     data.get("doc_type", "thesis"),
                     data.get("description", ""),
@@ -454,28 +694,62 @@ def get_project(project_id: str) -> Optional[dict[str, Any]]:
             db.close()
 
 
-def list_projects() -> list[dict[str, Any]]:
+def list_projects(user_id: Optional[str] = None) -> list[dict[str, Any]]:
     with _db_lock:
         db = _DBSession()
         try:
-            rows = db.fetchall("SELECT * FROM projects ORDER BY updated_at DESC")
+            if user_id is not None:
+                rows = db.fetchall(
+                    "SELECT * FROM projects WHERE user_id = ? ORDER BY updated_at DESC",
+                    (user_id,),
+                )
+            else:
+                rows = db.fetchall("SELECT * FROM projects ORDER BY updated_at DESC")
             return [_hydrate_project(r) for r in rows]
         finally:
             db.close()
 
 
-def get_workspace_stats() -> dict[str, Any]:
+def get_workspace_stats(user_id: Optional[str] = None) -> dict[str, Any]:
     with _db_lock:
         db = _DBSession()
         try:
-            total_projects = (db.fetchone("SELECT COUNT(*) AS c FROM projects") or {}).get("c", 0)
-            completed_projects = (
-                db.fetchone("SELECT COUNT(*) AS c FROM projects WHERE status = 'completed'") or {}
-            ).get("c", 0)
-            total_words = (
-                db.fetchone("SELECT COALESCE(SUM(word_count), 0) AS w FROM sections") or {}
-            ).get("w", 0)
-            total_sources = (db.fetchone("SELECT COUNT(*) AS c FROM sources") or {}).get("c", 0)
+            if user_id is not None:
+                total_projects = (
+                    db.fetchone("SELECT COUNT(*) AS c FROM projects WHERE user_id = ?", (user_id,)) or {}
+                ).get("c", 0)
+                completed_projects = (
+                    db.fetchone(
+                        "SELECT COUNT(*) AS c FROM projects WHERE user_id = ? AND status = 'completed'",
+                        (user_id,),
+                    )
+                    or {}
+                ).get("c", 0)
+                total_words = (
+                    db.fetchone(
+                        "SELECT COALESCE(SUM(s.word_count), 0) AS w FROM sections s "
+                        "JOIN projects p ON p.id = s.project_id WHERE p.user_id = ?",
+                        (user_id,),
+                    )
+                    or {}
+                ).get("w", 0)
+                total_sources = (
+                    db.fetchone(
+                        "SELECT COUNT(*) AS c FROM sources sr "
+                        "JOIN projects p ON p.id = sr.project_id WHERE p.user_id = ?",
+                        (user_id,),
+                    )
+                    or {}
+                ).get("c", 0)
+            else:
+                total_projects = (db.fetchone("SELECT COUNT(*) AS c FROM projects") or {}).get("c", 0)
+                completed_projects = (
+                    db.fetchone("SELECT COUNT(*) AS c FROM projects WHERE status = 'completed'") or {}
+                ).get("c", 0)
+                total_words = (
+                    db.fetchone("SELECT COALESCE(SUM(word_count), 0) AS w FROM sections") or {}
+                ).get("w", 0)
+                total_sources = (db.fetchone("SELECT COUNT(*) AS c FROM sources") or {}).get("c", 0)
             return {
                 "total_projects": int(total_projects or 0),
                 "completed_projects": int(completed_projects or 0),
@@ -807,7 +1081,7 @@ def export_project_snapshot(project_id: str) -> Optional[dict[str, Any]]:
     }
 
 
-def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any]]:
+def restore_project_snapshot(snapshot: dict[str, Any], owner_user_id: Optional[str] = None) -> Optional[dict[str, Any]]:
     proj = snapshot.get("project")
     if not proj or not proj.get("id"):
         return None
@@ -823,17 +1097,18 @@ def restore_project_snapshot(snapshot: dict[str, Any]) -> Optional[dict[str, Any
             db.execute(
                 """
                 INSERT INTO projects (
-                    id, title, doc_type, description, author_name, institution,
+                    id, user_id, title, doc_type, description, author_name, institution,
                     citation_style, target_length, auto_search, status,
                     current_department, detected_sample_source_id, use_sample_outline,
                     include_sample_as_source, template_style_json, outline_json,
                     bibliography_json, qa_report_json, docx_path, pdf_path,
                     error_message, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
                 ON CONFLICT(id) DO NOTHING
                 """,
                 (
                     pid,
+                    owner_user_id if owner_user_id is not None else proj.get("user_id", ""),
                     proj.get("title", "Dự án khôi phục"),
                     proj.get("doc_type", "thesis"),
                     proj.get("description", ""),

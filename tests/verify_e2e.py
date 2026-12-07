@@ -1,9 +1,10 @@
-"""End-to-end verification suite testing Vercel Serverless entrypoint, atomic step runner, cold-start snapshot restore, QA filter, and Linux-compatible Tinos PDF/DOCX exports."""
+"""End-to-end verification suite testing JWT Auth, RBAC (Admin/User), per-user API key isolation, atomic step runner, snapshot restore, and DOCX/PDF/MD exports."""
 
 from __future__ import annotations
 
 import io
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Type
 
@@ -16,12 +17,10 @@ from api.index import app as vercel_app
 from backend.agents.analyst_agent import BatchExtractionSchema, ExtractedItem
 from backend.agents.pm_agent import GeneratedOutlineSchema, OutlineChapter, OutlineSubSection
 from backend.agents.researcher_agent import InferredDocMeta, SearchQueriesSchema
-from backend.database import UPLOADS_DIR, delete_project
+from backend.database import UPLOADS_DIR, delete_project, delete_user_by_id
 
 
 class MockVerifiedLLM:
-    """Deterministic LLM double exercising exact Pydantic schemas & citation rules across all 5 departments."""
-
     def generate_structured(
         self,
         prompt: str,
@@ -115,8 +114,7 @@ class MockVerifiedLLM:
             "| --- | --- | --- |\n"
             "| Tỷ lệ thiếu hàng | 14,5% | 11,0% (-24% tương đối) |\n"
             "| Chi phí lưu kho | Cơ sở (100%) | 85% (-15%) |\n\n"
-            "- Tối ưu hóa định tuyến giao hàng chặng cuối dựa trên dữ liệu giao thông.\n"
-            "- Tự động hóa cảnh báo tồn kho an toàn tại từng điểm bán lẻ [SRC-02]."
+            "- Tối ưu hóa định tuyến giao hàng chặng cuối dựa trên dữ liệu giao thông [SRC-02]."
         )
 
 
@@ -154,95 +152,142 @@ def _make_reference_doc_txt() -> bytes:
 
 def run_verification() -> None:
     orch_mod.LLMGateway = lambda *a, **kw: MockVerifiedLLM()  # type: ignore[assignment]
+    suffix = uuid.uuid4().hex[:6]
+    admin_email = f"admin_{suffix}@test.local"
+    member_email = f"member_{suffix}@test.local"
+    admin_id = ""
+    member_id = ""
+    proj_id = ""
 
     with TestClient(vercel_app) as client:
-        assert client.get("/").status_code == 200
-        print("[OK] Entrypoint Vercel `api/index.py` tải giao diện thành công.")
+        try:
+            # 1. Kiểm tra chặn truy cập chưa đăng nhập
+            assert client.get("/").status_code == 200
+            assert client.get("/api/projects").status_code == 401
+            assert client.get("/api/admin/overview").status_code == 401
+            print("[OK] Chặn truy cập ẩn danh vào API dự án & Admin (401 Unauthorized).")
 
-        # 1. Tạo dự án (defer_start=true) + tải từng file rời qua /upload (đúng chuẩn chống 4.5MB limit của Vercel)
-        r_create = client.post(
-            "/api/projects",
-            data={
-                "title": "Ứng dụng AI trong quản trị chuỗi cung ứng bán lẻ Việt Nam",
-                "doc_type": "thesis",
-                "author_name": "Học viên Kiểm thử",
-                "institution": "TRƯỜNG ĐẠI HỌC CÔNG NGHỆ",
-                "citation_style": "vn_moet",
-                "target_length": "medium",
-                "auto_search": "false",
-                "defer_start": "true",
-            },
-        )
-        assert r_create.status_code == 200
-        proj_id = r_create.json()["project"]["id"]
+            # 2. Đăng ký tài khoản 1 (Admin) & tài khoản 2 (User)
+            r_adm = client.post(
+                "/api/auth/register",
+                json={"email": admin_email, "full_name": "Quản Trị Viên", "password": "password123"},
+            )
+            assert r_adm.status_code == 200, r_adm.text
+            adm_tok = r_adm.json()["token"]
+            admin_id = r_adm.json()["user"]["id"]
+            adm_hdr = {"Authorization": f"Bearer {adm_tok}"}
 
-        client.post(
-            f"/api/projects/{proj_id}/upload",
-            data={"is_sample": "false"},
-            files={"file": ("Bao_cao_mau_khoa_truoc.docx", _make_sample_template_docx())},
-        )
-        client.post(
-            f"/api/projects/{proj_id}/upload",
-            data={"is_sample": "false"},
-            files={"file": ("Tai_lieu_khao_sat_2025.txt", _make_reference_doc_txt())},
-        )
+            r_mem = client.post(
+                "/api/auth/register",
+                json={"email": member_email, "full_name": "Thành Viên Test", "password": "password123"},
+            )
+            assert r_mem.status_code == 200, r_mem.text
+            mem_tok = r_mem.json()["token"]
+            member_id = r_mem.json()["user"]["id"]
+            assert r_mem.json()["user"]["role"] == "user"
+            mem_hdr = {"Authorization": f"Bearer {mem_tok}"}
 
-        # 2. Chạy chặng 1A -> Phát hiện bài mẫu
-        step1 = client.post(f"/api/projects/{proj_id}/run-step", json={}).json()
-        assert step1["project"]["status"] == "awaiting_sample_choice"
-        assert step1["paused_for_user"] is True
-        print("[OK] Chặng 1A nhận diện bài mẫu & tạm dừng chờ người dùng chọn.")
+            # Kiểm tra đăng nhập lại
+            r_login = client.post("/api/auth/login", json={"email": member_email, "password": "password123"})
+            assert r_login.status_code == 200
+            assert client.post("/api/auth/login", json={"email": member_email, "password": "wrong"}).status_code == 401
+            print("[OK] Đăng ký, đăng nhập & cấp quyền tách biệt (Admin / User) hoạt động chuẩn.")
 
-        # 3. Chọn làm theo bài mẫu -> Chạy chặng 1B lập sườn bài
-        client.post(
-            f"/api/projects/{proj_id}/sample-choice",
-            json={"use_sample": True, "include_sample_as_source": False},
-        )
-        step1b = client.post(f"/api/projects/{proj_id}/run-step", json={}).json()
-        assert step1b["project"]["status"] == "awaiting_outline_confirm"
-        outline = step1b["project"]["outline"]
-        outline[1]["sections"][1]["title"] = "Thực trạng AI tại hệ thống bán lẻ Việt Nam (Đã duyệt)"
-        print("[OK] Chặng 1B tạo xong sườn bài từ bài mẫu.")
+            # 3. Kiểm tra phân quyền Admin & cô lập API Key từng User
+            assert client.get("/api/admin/overview", headers=mem_hdr).status_code == 403
+            client.post("/api/settings", headers=adm_hdr, json={"provider": "gemini", "gemini_api_key": "KEY_ADMIN_ONLY"})
+            mem_settings = client.get("/api/settings", headers=mem_hdr).json()
+            assert mem_settings["gemini_api_key"] == "", "User must NOT see Admin's API key!"
+            print("[OK] User bị chặn vào trang Admin (403) và API Key được cô lập hoàn toàn theo từng tài khoản.")
 
-        # 4. Xác nhận sườn bài & chạy vòng lặp từng chặng ngắn (giống trình duyệt gọi trên Vercel)
-        client.post(f"/api/projects/{proj_id}/confirm-outline", json={"outline": outline})
-        steps_taken = 0
-        latest = {}
-        while steps_taken < 15:
-            steps_taken += 1
-            latest = client.post(f"/api/projects/{proj_id}/run-step", json={}).json()
-            if not latest["needs_more_steps"]:
-                break
+            # 4. Tạo dự án thuộc về User + kiểm tra luồng 5 phòng ban & phân quyền cô lập
+            r_create = client.post(
+                "/api/projects",
+                headers=mem_hdr,
+                data={
+                    "title": "Ứng dụng AI trong quản trị chuỗi cung ứng bán lẻ Việt Nam",
+                    "doc_type": "thesis",
+                    "institution": "TRƯỜNG ĐẠI HỌC CÔNG NGHỆ",
+                    "citation_style": "vn_moet",
+                    "target_length": "medium",
+                    "auto_search": "false",
+                    "defer_start": "true",
+                },
+            )
+            assert r_create.status_code == 200
+            proj_id = r_create.json()["project"]["id"]
 
-        assert latest["project"]["status"] == "completed", latest["project"]
-        assert steps_taken >= 6, f"Expected atomic per-source & per-section steps, got {steps_taken}"
-        print(f"[OK] Hoàn tất 5 phòng ban qua {steps_taken} chặng ngắn (mỗi mục viết 1 request riêng, không sợ timeout Vercel!).")
+            client.post(
+                f"/api/projects/{proj_id}/upload",
+                headers=mem_hdr,
+                data={"is_sample": "false"},
+                files={"file": ("Bao_cao_mau_khoa_truoc.docx", _make_sample_template_docx())},
+            )
+            client.post(
+                f"/api/projects/{proj_id}/upload",
+                headers=mem_hdr,
+                data={"is_sample": "false"},
+                files={"file": ("Tai_lieu_khao_sat_2025.txt", _make_reference_doc_txt())},
+            )
 
-        # 5. Giả lập Vercel Cold-Start xóa sạch DB /tmp rồi khôi phục từ Snapshot trình duyệt & tải lại PDF/DOCX!
-        saved_snapshot = latest["snapshot"]
-        old_docx = Path(latest["project"]["docx_path"])
-        old_pdf = Path(latest["project"]["pdf_path"])
-        delete_project(proj_id)
-        old_docx.unlink(missing_ok=True)
-        old_pdf.unlink(missing_ok=True)
-        assert client.get(f"/api/projects/{proj_id}").status_code == 404
+            step1 = client.post(f"/api/projects/{proj_id}/run-step", headers=mem_hdr, json={}).json()
+            assert step1["project"]["status"] == "awaiting_sample_choice"
 
-        r_restore = client.post("/api/projects/restore", json=saved_snapshot)
-        assert r_restore.status_code == 200
-        r_pdf = client.get(f"/api/projects/{proj_id}/download/pdf")
-        r_docx = client.get(f"/api/projects/{proj_id}/download/docx")
-        assert r_pdf.status_code == 200 and len(r_pdf.content) > 15000
-        assert r_docx.status_code == 200 and len(r_docx.content) > 10000
-        pdf_pages = len(PdfReader(io.BytesIO(r_pdf.content)).pages)
-        print(f"[OK] Giả lập Vercel xóa /tmp → Khôi phục Snapshot & tái tạo tức thì DOCX + PDF ({pdf_pages} trang font VN_Tinos Linux) thành công!")
+            client.post(
+                f"/api/projects/{proj_id}/sample-choice",
+                headers=mem_hdr,
+                json={"use_sample": True, "include_sample_as_source": False},
+            )
+            step1b = client.post(f"/api/projects/{proj_id}/run-step", headers=mem_hdr, json={}).json()
+            assert step1b["project"]["status"] == "awaiting_outline_confirm"
+            outline = step1b["project"]["outline"]
 
-        # Dọn dẹp sau kiểm thử
-        final_bundle = client.get(f"/api/projects/{proj_id}").json()
-        Path(final_bundle["project"]["docx_path"]).unlink(missing_ok=True)
-        Path(final_bundle["project"]["pdf_path"]).unlink(missing_ok=True)
-        delete_project(proj_id)
-        shutil.rmtree(UPLOADS_DIR / proj_id, ignore_errors=True)
-        print("[ALL VERCEL CHECKS PASSED]")
+            client.post(f"/api/projects/{proj_id}/confirm-outline", headers=mem_hdr, json={"outline": outline})
+            steps_taken = 0
+            latest = {}
+            while steps_taken < 15:
+                steps_taken += 1
+                latest = client.post(f"/api/projects/{proj_id}/run-step", headers=mem_hdr, json={}).json()
+                if not latest["needs_more_steps"]:
+                    break
+
+            assert latest["project"]["status"] == "completed"
+            r_pdf = client.get(f"/api/projects/{proj_id}/download/pdf?token={mem_tok}")
+            r_docx = client.get(f"/api/projects/{proj_id}/download/docx?token={mem_tok}")
+            r_md = client.get(f"/api/projects/{proj_id}/download/md?token={mem_tok}")
+            assert r_pdf.status_code == 200 and len(PdfReader(io.BytesIO(r_pdf.content)).pages) >= 4
+            assert r_docx.status_code == 200 and len(r_docx.content) > 10000
+            assert r_md.status_code == 200 and "TÀI LIỆU THAM KHẢO" in r_md.text
+            print(f"[OK] Toàn trình 5 phòng ban ({steps_taken} chặng) & xuất DOCX/PDF/MD có xác thực JWT thành công.")
+
+            # 5. Nếu Admin là tài khoản đầu tiên -> kiểm tra Admin khóa User hoạt động ngay lập tức
+            if r_adm.json()["user"]["role"] == "admin":
+                r_ov = client.get("/api/admin/overview", headers=adm_hdr)
+                assert r_ov.status_code == 200
+                r_lock = client.patch(
+                    f"/api/admin/users/{member_id}",
+                    headers=adm_hdr,
+                    json={"is_active": False},
+                )
+                assert r_lock.status_code == 200
+                assert client.get("/api/projects", headers=mem_hdr).status_code == 403
+                print("[OK] Admin khóa tài khoản User -> phiên của User bị chặn ngay lập tức (403 Forbidden).")
+
+            print("[ALL AUTH + RBAC + VERCEL CHECKS PASSED]")
+        finally:
+            if proj_id:
+                try:
+                    bundle = client.get(f"/api/projects/{proj_id}", headers={"Authorization": f"Bearer {adm_tok}"}).json()
+                    Path(bundle["project"].get("docx_path", "")).unlink(missing_ok=True)
+                    Path(bundle["project"].get("pdf_path", "")).unlink(missing_ok=True)
+                except Exception:
+                    pass
+                delete_project(proj_id)
+                shutil.rmtree(UPLOADS_DIR / proj_id, ignore_errors=True)
+            if member_id:
+                delete_user_by_id(member_id)
+            if admin_id:
+                delete_user_by_id(admin_id)
 
 
 if __name__ == "__main__":

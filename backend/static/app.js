@@ -1,8 +1,6 @@
-/* Frontend Controller for ScholarStudio AI PRO (PostgreSQL Cloud + SQLite Local + Step Engine) */
+/* Frontend Controller for ScholarStudio AI PRO (JWT Auth + RBAC + Per-User API Keys + PostgreSQL/SQLite) */
 
-const LS_SETTINGS_KEY = "scholarstudio_settings_v1";
-const LS_INDEX_KEY = "scholarstudio_proj_index_v1";
-const LS_SNAP_PREFIX = "scholarstudio_snap_";
+const LS_TOKEN_KEY = "scholarstudio_jwt_v1";
 
 const ACTIVE_STATUSES = new Set([
   "created",
@@ -15,6 +13,8 @@ const ACTIVE_STATUSES = new Set([
 ]);
 
 const state = {
+  token: localStorage.getItem(LS_TOKEN_KEY) || "",
+  user: null,
   projects: [],
   currentProjectId: null,
   bundle: null,
@@ -27,6 +27,19 @@ const state = {
   editingSourceId: null,
   projectSearch: "",
 };
+
+function _userNs() {
+  return state.user?.id || "anon";
+}
+function _lsSettingsKey() {
+  return `scholarstudio_settings_${_userNs()}`;
+}
+function _lsIndexKey() {
+  return `scholarstudio_proj_index_${_userNs()}`;
+}
+function _lsSnapKey(pid) {
+  return `scholarstudio_snap_${_userNs()}_${pid}`;
+}
 
 const STATUS_LABELS = {
   created: ["Mới khởi tạo", "badge-slate"],
@@ -74,10 +87,10 @@ function toast(msg) {
   setTimeout(() => el.remove(), 3800);
 }
 
-/* ==================== LOCAL SNAPSHOT CACHE ==================== */
+/* ==================== LOCAL SNAPSHOT CACHE (PER-USER) ==================== */
 function getCachedSettings() {
   try {
-    return JSON.parse(localStorage.getItem(LS_SETTINGS_KEY) || "{}");
+    return JSON.parse(localStorage.getItem(_lsSettingsKey()) || "{}");
   } catch {
     return {};
   }
@@ -85,7 +98,7 @@ function getCachedSettings() {
 
 function setCachedSettings(s) {
   try {
-    localStorage.setItem(LS_SETTINGS_KEY, JSON.stringify(s || {}));
+    localStorage.setItem(_lsSettingsKey(), JSON.stringify(s || {}));
   } catch {}
 }
 
@@ -94,30 +107,76 @@ function saveSnapshotLocally(bundle) {
   const p = bundle.project;
   try {
     if (bundle.snapshot) {
-      localStorage.setItem(LS_SNAP_PREFIX + p.id, JSON.stringify(bundle.snapshot));
+      localStorage.setItem(_lsSnapKey(p.id), JSON.stringify(bundle.snapshot));
     }
-    const idx = JSON.parse(localStorage.getItem(LS_INDEX_KEY) || "[]").filter((x) => x.id !== p.id);
+    const idx = JSON.parse(localStorage.getItem(_lsIndexKey()) || "[]").filter((x) => x.id !== p.id);
     idx.unshift({
       id: p.id,
       title: p.title,
       status: p.status,
       updated_at: p.updated_at || new Date().toISOString(),
     });
-    localStorage.setItem(LS_INDEX_KEY, JSON.stringify(idx.slice(0, 30)));
+    localStorage.setItem(_lsIndexKey(), JSON.stringify(idx.slice(0, 30)));
   } catch {}
 }
 
 function removeSnapshotLocally(projectId) {
   try {
-    localStorage.removeItem(LS_SNAP_PREFIX + projectId);
-    const idx = JSON.parse(localStorage.getItem(LS_INDEX_KEY) || "[]").filter((x) => x.id !== projectId);
-    localStorage.setItem(LS_INDEX_KEY, JSON.stringify(idx));
+    localStorage.removeItem(_lsSnapKey(projectId));
+    const idx = JSON.parse(localStorage.getItem(_lsIndexKey()) || "[]").filter((x) => x.id !== projectId);
+    localStorage.setItem(_lsIndexKey(), JSON.stringify(idx));
   } catch {}
 }
 
+function setAuthToken(tok) {
+  state.token = tok || "";
+  if (tok) localStorage.setItem(LS_TOKEN_KEY, tok);
+  else localStorage.removeItem(LS_TOKEN_KEY);
+}
+
+function showAuthScreen(errorMsg = "") {
+  state.user = null;
+  state.currentProjectId = null;
+  state.stepRunnerActive = false;
+  $("appShell").classList.add("hidden");
+  $("authScreen").classList.remove("hidden");
+  const errBox = $("authErrorBox");
+  if (errorMsg) {
+    errBox.textContent = errorMsg;
+    errBox.classList.remove("hidden");
+  } else {
+    errBox.classList.add("hidden");
+  }
+}
+
+function showAppShellForUser(user) {
+  state.user = user;
+  $("authScreen").classList.add("hidden");
+  $("appShell").classList.remove("hidden");
+
+  const initials = (user.full_name || user.email || "U")
+    .trim()
+    .split(/\s+/)
+    .slice(-2)
+    .map((w) => w[0]?.toUpperCase() || "")
+    .join("") || "U";
+  $("userAvatar").textContent = initials;
+  $("userDisplayName").textContent = user.full_name || user.email;
+  $("userRoleBadge").textContent = user.role === "admin" ? "👑 Quản trị viên (Admin)" : "✍️ Thành viên (User)";
+  $("btnOpenAdmin").classList.toggle("hidden", user.role !== "admin");
+}
+
 async function api(url, opts = {}) {
-  const res = await fetch(url, opts);
+  const headers = new Headers(opts.headers || {});
+  if (state.token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${state.token}`);
+  }
+  const res = await fetch(url, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !url.startsWith("/api/auth/")) {
+    setAuthToken("");
+    showAuthScreen(data.detail || "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+  }
   if (!res.ok) {
     const err = new Error(data.detail || `Lỗi HTTP ${res.status}`);
     err.status = res.status;
@@ -131,7 +190,7 @@ async function ensureProjectRestoredIfColdStart(projectId) {
     return await api(`/api/projects/${projectId}`);
   } catch (err) {
     if (err.status === 404) {
-      const rawSnap = localStorage.getItem(LS_SNAP_PREFIX + projectId);
+      const rawSnap = localStorage.getItem(_lsSnapKey(projectId));
       if (rawSnap) {
         return await api("/api/projects/restore", {
           method: "POST",
@@ -222,9 +281,9 @@ async function refreshProjectList() {
   const serverProjs = data.projects || [];
   const byId = new Map(serverProjs.map((p) => [p.id, p]));
   try {
-    const localIdx = JSON.parse(localStorage.getItem(LS_INDEX_KEY) || "[]");
+    const localIdx = JSON.parse(localStorage.getItem(_lsIndexKey()) || "[]");
     for (const lp of localIdx) {
-      if (!byId.has(lp.id) && localStorage.getItem(LS_SNAP_PREFIX + lp.id)) {
+      if (!byId.has(lp.id) && localStorage.getItem(_lsSnapKey(lp.id))) {
         byId.set(lp.id, lp);
       }
     }
@@ -292,7 +351,110 @@ function showCreateView() {
   state.stepRunnerActive = false;
   $("viewCreate").classList.remove("hidden");
   $("viewWorkspace").classList.add("hidden");
+  $("viewAdmin").classList.add("hidden");
   refreshProjectList();
+}
+
+async function openAdminView() {
+  if (state.user?.role !== "admin") return;
+  state.currentProjectId = null;
+  state.stepRunnerActive = false;
+  $("viewCreate").classList.add("hidden");
+  $("viewWorkspace").classList.add("hidden");
+  $("viewAdmin").classList.remove("hidden");
+  renderSidebarProjectList();
+  await loadAdminOverview();
+}
+
+async function loadAdminOverview() {
+  try {
+    const data = await api("/api/admin/overview");
+    const st = data.stats || {};
+    $("admTotalUsers").textContent = st.total_users || 0;
+    $("admActiveUsers").textContent = st.active_users || 0;
+    $("admTotalProjects").textContent = st.total_projects || 0;
+    $("admTotalWords").textContent = (st.total_words || 0).toLocaleString("vi-VN");
+
+    const tbody = $("adminUsersTbody");
+    const users = data.users || [];
+    tbody.innerHTML = users
+      .map((u) => {
+        const isMe = u.id === state.user?.id;
+        const roleBadge =
+          u.role === "admin"
+            ? `<span class="badge badge-blue">👑 Admin</span>`
+            : `<span class="badge badge-slate">✍️ User</span>`;
+        const statusBadge = u.is_active
+          ? `<span class="badge badge-green">Hoạt động</span>`
+          : `<span class="badge badge-red">Đã khóa</span>`;
+        const joined = (u.created_at || "").slice(0, 10);
+        const actions = isMe
+          ? `<span class="muted-sm">Tài khoản của bạn</span>`
+          : `
+            <button class="icon-act-btn" data-adm-role="${u.id}" data-next-role="${u.role === "admin" ? "user" : "admin"}">
+              ${u.role === "admin" ? "Hạ xuống User" : "Cấp quyền Admin"}
+            </button>
+            <button class="icon-act-btn" data-adm-lock="${u.id}" data-next-active="${u.is_active ? "0" : "1"}">
+              ${u.is_active ? "🔒 Khóa" : "🔓 Mở khóa"}
+            </button>
+            <button class="icon-act-btn" data-adm-del="${u.id}" style="color:#dc2626;">🗑️</button>
+          `;
+        return `
+          <tr>
+            <td>
+              <div style="font-weight:600;">${escapeHtml(u.full_name)}</div>
+              <div class="muted-sm">${escapeHtml(u.email)}</div>
+            </td>
+            <td>${roleBadge}</td>
+            <td><strong>${u.project_count || 0}</strong> bài • ${(u.total_words || 0).toLocaleString("vi-VN")} từ</td>
+            <td>${statusBadge}</td>
+            <td>${escapeHtml(joined)}</td>
+            <td><div class="admin-actions-cell">${actions}</div></td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    tbody.querySelectorAll("button[data-adm-role]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const uid = btn.getAttribute("data-adm-role");
+        const nextRole = btn.getAttribute("data-next-role");
+        await api(`/api/admin/users/${uid}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role: nextRole }),
+        });
+        toast(`Đã cập nhật vai trò thành ${nextRole.toUpperCase()}.`);
+        loadAdminOverview();
+      });
+    });
+
+    tbody.querySelectorAll("button[data-adm-lock]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const uid = btn.getAttribute("data-adm-lock");
+        const nextActive = btn.getAttribute("data-next-active") === "1";
+        await api(`/api/admin/users/${uid}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: nextActive }),
+        });
+        toast(nextActive ? "Đã mở khóa tài khoản." : "Đã khóa tài khoản.");
+        loadAdminOverview();
+      });
+    });
+
+    tbody.querySelectorAll("button[data-adm-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const uid = btn.getAttribute("data-adm-del");
+        if (!confirm("Xóa tài khoản này sẽ xóa luôn toàn bộ dự án của họ. Bạn chắc chắn chứ?")) return;
+        await api(`/api/admin/users/${uid}`, { method: "DELETE" });
+        toast("Đã xóa tài khoản.");
+        loadAdminOverview();
+      });
+    });
+  } catch (e) {
+    toast(`Lỗi tải trang Quản trị: ${e.message}`);
+  }
 }
 
 function renderSelectedFiles() {
@@ -355,6 +517,7 @@ function addFilesToSelection(fileList) {
 async function openProject(projectId, preserveOutlineEdits = false) {
   state.currentProjectId = projectId;
   $("viewCreate").classList.add("hidden");
+  $("viewAdmin").classList.add("hidden");
   $("viewWorkspace").classList.remove("hidden");
 
   const bundle = await ensureProjectRestoredIfColdStart(projectId);
@@ -428,7 +591,8 @@ async function downloadExportFile(fmt) {
   if (!state.currentProjectId) return;
   try {
     await ensureProjectRestoredIfColdStart(state.currentProjectId);
-    window.open(`/api/projects/${state.currentProjectId}/download/${fmt}`, "_blank");
+    const tokParam = encodeURIComponent(state.token || "");
+    window.open(`/api/projects/${state.currentProjectId}/download/${fmt}?token=${tokParam}`, "_blank");
   } catch (e) {
     alert(e.message);
   }
@@ -1312,8 +1476,117 @@ function initEvents() {
   });
 }
 
+function initAuthEvents() {
+  $("tabAuthLogin").addEventListener("click", () => {
+    $("tabAuthLogin").classList.add("active");
+    $("tabAuthRegister").classList.remove("active");
+    $("formLogin").classList.remove("hidden");
+    $("formRegister").classList.add("hidden");
+    $("authErrorBox").classList.add("hidden");
+  });
+
+  $("tabAuthRegister").addEventListener("click", () => {
+    $("tabAuthRegister").classList.add("active");
+    $("tabAuthLogin").classList.remove("active");
+    $("formRegister").classList.remove("hidden");
+    $("formLogin").classList.add("hidden");
+    $("authErrorBox").classList.add("hidden");
+  });
+
+  $("formLogin").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("btnLoginSubmit");
+    const errBox = $("authErrorBox");
+    errBox.classList.add("hidden");
+    btn.disabled = true;
+    btn.textContent = "Đang đăng nhập...";
+    try {
+      const res = await api("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: $("loginEmail").value.trim(),
+          password: $("loginPassword").value,
+        }),
+      });
+      setAuthToken(res.token);
+      showAppShellForUser(res.user);
+      $("formLogin").reset();
+      showCreateView();
+      await loadSettings();
+      await refreshProjectList();
+      toast(`Chào mừng trở lại, ${res.user.full_name}!`);
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🔐 Đăng nhập";
+    }
+  });
+
+  $("formRegister").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("btnRegSubmit");
+    const errBox = $("authErrorBox");
+    errBox.classList.add("hidden");
+    btn.disabled = true;
+    btn.textContent = "Đang tạo tài khoản...";
+    try {
+      const res = await api("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          full_name: $("regName").value.trim(),
+          email: $("regEmail").value.trim(),
+          password: $("regPassword").value,
+        }),
+      });
+      setAuthToken(res.token);
+      showAppShellForUser(res.user);
+      $("formRegister").reset();
+      showCreateView();
+      await loadSettings();
+      await refreshProjectList();
+      toast(
+        res.user.role === "admin"
+          ? "🎉 Đăng ký thành công với quyền Quản trị viên (Admin)!"
+          : "🎉 Tạo tài khoản thành công! Hãy cấu hình API Key riêng ở góc dưới trái."
+      );
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "✨ Tạo tài khoản & Bắt đầu";
+    }
+  });
+
+  $("btnLogout").addEventListener("click", () => {
+    setAuthToken("");
+    showAuthScreen("");
+    toast("Đã đăng xuất.");
+  });
+
+  $("btnOpenAdmin").addEventListener("click", openAdminView);
+  $("btnRefreshAdmin").addEventListener("click", loadAdminOverview);
+}
+
 (async function bootstrap() {
+  initAuthEvents();
   initEvents();
-  await loadSettings();
-  await refreshProjectList();
+  if (!state.token) {
+    showAuthScreen("");
+    return;
+  }
+  try {
+    const me = await api("/api/auth/me");
+    showAppShellForUser(me.user);
+    showCreateView();
+    await loadSettings();
+    await refreshProjectList();
+  } catch {
+    setAuthToken("");
+    showAuthScreen("");
+  }
 })();
