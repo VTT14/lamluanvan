@@ -53,11 +53,11 @@ def extract_evidence_for_source(
     batches: list[str] = []
     current_batch: list[str] = []
     char_count = 0
-    for p in pages[:24]:
+    for p in pages[:14]:
         segment = f"--- [Trang {p['page']}] ---\n{p['text']}"
         current_batch.append(segment)
         char_count += len(segment)
-        if char_count >= 11000:
+        if char_count >= 9000:
             batches.append("\n\n".join(current_batch))
             current_batch = []
             char_count = 0
@@ -65,7 +65,7 @@ def extract_evidence_for_source(
         batches.append("\n\n".join(current_batch))
 
     src_cards_count = 0
-    for b_idx, batch_text in enumerate(batches[:3], start=1):
+    for b_idx, batch_text in enumerate(batches[:2], start=1):
         prompt = f"""
 ĐỀ TÀI BÁO CÁO / LUẬN VĂN: "{project['title']}"
 
@@ -73,7 +73,7 @@ DANH SÁCH CÁC MỤC TRONG SƯỜN BÀI (chỉ gán `section_key` nằm trong d
 {sections_guide}
 
 TÀI LIỆU ĐANG ĐỌC: [{src['cite_key']}] "{src['title']}" ({', '.join(src.get('authors') or [])}, {src.get('year') or 'n.d.'})
-NỘI DUNG VĂN BẢN (Phần {b_idx}/{min(len(batches), 3)}):
+NỘI DUNG VĂN BẢN (Phần {b_idx}/{min(len(batches), 2)}):
 {batch_text}
 
 NHIỆM VỤ:

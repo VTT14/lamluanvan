@@ -131,22 +131,6 @@ QUY TẮC BẮT BUỘC KHI VIẾT:
     )
 
     cleaned_draft = _strip_leading_duplicate_heading(draft, sec_title, sec_key)
-    if project.get("humanize_enabled", True):
-        cleaned_draft, h_meta = humanize_section_text(
-            content_md=cleaned_draft,
-            section_title=sec_title,
-            project_title=project["title"],
-            llm=llm,
-        )
-        reduced = max(0, h_meta["before"]["total_tells"] - h_meta["after"]["total_tells"])
-        if reduced > 0 and not h_meta.get("fallback_used"):
-            add_log(
-                project_id,
-                4,
-                "Humanizer (Khử văn AI)",
-                f"Đã tinh chỉnh tự nhiên hóa mục {sec_key} (giảm {reduced} mẫu câu khuôn mẫu AI, bảo toàn 100% trích dẫn).",
-            )
-
     wc = _count_words(cleaned_draft)
     update_section_by_key(
         project_id,

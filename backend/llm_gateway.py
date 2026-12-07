@@ -179,7 +179,7 @@ class LLMGateway:
                 "HTTP-Referer": "https://lamluanvan.vercel.app",
                 "X-Title": "ScholarStudio AI",
             }
-        return OpenAI(api_key=api_key, base_url=base_url, default_headers=default_headers or None)
+        return OpenAI(api_key=api_key, base_url=base_url, default_headers=default_headers or None, timeout=28.0, max_retries=0)
 
     def _gemini_fallback_chain(self, primary_model: str, tier: str = "fast") -> list[str]:
         candidates = [primary_model, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"]
@@ -224,10 +224,19 @@ class LLMGateway:
     ) -> str:
         models_to_try = self._groq_fallback_chain(primary_model, tier=tier) if self.provider == "groq" else [primary_model]
         last_exc: Exception | None = None
+        deadline = time.monotonic() + 38.0  # Giữ tổng thời gian luôn dưới trần 60s của Vercel Serverless
 
         for mdl in models_to_try:
-            for attempt in range(3):
-                kwargs_oai: dict[str, Any] = {"model": mdl, "messages": messages, "max_tokens": 4096}
+            for attempt in range(2):
+                remaining = deadline - time.monotonic()
+                if remaining <= 4.0:
+                    break
+                kwargs_oai: dict[str, Any] = {
+                    "model": mdl,
+                    "messages": messages,
+                    "max_tokens": 3072,
+                    "timeout": min(25.0, remaining),
+                }
                 if not mdl.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
                     kwargs_oai["temperature"] = temperature
                 if want_json and self.provider in ("openai", "deepseek", "groq", "ollama") and not mdl.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
@@ -238,7 +247,6 @@ class LLMGateway:
                 except Exception as exc:
                     last_exc = exc
                     msg_l = str(exc).lower()
-                    # Nếu model không hỗ trợ response_format json_object thì bỏ flag và gọi lại ngay
                     if "response_format" in kwargs_oai and ("json" in msg_l or "400" in msg_l):
                         kwargs_oai.pop("response_format", None)
                         try:
@@ -249,13 +257,12 @@ class LLMGateway:
                             exc = exc2
                     wait_s = self._parse_retry_after_seconds(exc)
                     if wait_s is not None:
-                        if wait_s <= 8.0 and attempt < 2:
+                        if wait_s <= 4.5 and attempt == 0 and (deadline - time.monotonic()) > wait_s + 8.0:
                             time.sleep(wait_s)
                             continue
-                        # Nếu phải chờ lâu hơn 8s trên Groq -> nhảy sang model dự phòng có bucket 8K TPM riêng
                         break
                     raise
-        raise last_exc  # type: ignore[misc]
+        raise last_exc or TimeoutError("Hết thời gian chờ phản hồi từ API AI (vui lòng bấm Thử lại hoặc đổi Model nhanh hơn).")
 
     @staticmethod
     def _is_transient_overload(exc: Exception) -> bool:
@@ -327,27 +334,30 @@ class LLMGateway:
         if self.provider == "gemini":
             client = self._get_gemini_client()
             last_exc: Exception | None = None
+            deadline = time.monotonic() + 38.0
             for candidate_model in self._gemini_fallback_chain(model, tier=tier):
-                for attempt in range(2):
-                    try:
-                        kwargs: dict[str, Any] = {
-                            "model": candidate_model,
-                            "input": prompt,
-                            "store": False,
-                            "generation_config": {"temperature": temperature},
-                            "timeout": 45.0,
-                        }
-                        if system_instruction:
-                            kwargs["system_instruction"] = system_instruction
-                        interaction = client.interactions.create(**kwargs)
-                        return (interaction.output_text or "").strip()
-                    except Exception as exc:
-                        last_exc = exc
-                        if self._is_transient_overload(exc):
-                            time.sleep(1.2 * (attempt + 1))
-                            continue
-                        raise
-            raise last_exc  # type: ignore[misc]
+                remaining = deadline - time.monotonic()
+                if remaining <= 4.0:
+                    break
+                try:
+                    kwargs: dict[str, Any] = {
+                        "model": candidate_model,
+                        "input": prompt,
+                        "store": False,
+                        "generation_config": {"temperature": temperature},
+                        "timeout": min(24.0, remaining),
+                    }
+                    if system_instruction:
+                        kwargs["system_instruction"] = system_instruction
+                    interaction = client.interactions.create(**kwargs)
+                    return (interaction.output_text or "").strip()
+                except Exception as exc:
+                    last_exc = exc
+                    if self._is_transient_overload(exc):
+                        time.sleep(1.0)
+                        continue
+                    raise
+            raise last_exc or TimeoutError("Hết thời gian chờ phản hồi từ Gemini API.")
 
         if self.provider == "claude":
             return self._call_claude_messages(
@@ -389,33 +399,36 @@ class LLMGateway:
         if self.provider == "gemini":
             client = self._get_gemini_client()
             last_exc: Exception | None = None
+            deadline = time.monotonic() + 38.0
             for candidate_model in self._gemini_fallback_chain(model, tier=tier):
-                for attempt in range(2):
-                    try:
-                        kwargs: dict[str, Any] = {
-                            "model": candidate_model,
-                            "input": prompt,
-                            "store": False,
-                            "generation_config": {"temperature": temperature},
-                            "timeout": 45.0,
-                            "response_format": {
-                                "type": "text",
-                                "mime_type": "application/json",
-                                "schema": json_schema,
-                            },
-                        }
-                        if system_instruction:
-                            kwargs["system_instruction"] = system_instruction
-                        interaction = client.interactions.create(**kwargs)
-                        raw_json = _strip_json_fences(interaction.output_text or "{}")
-                        return schema_model.model_validate_json(raw_json)
-                    except Exception as exc:
-                        last_exc = exc
-                        if self._is_transient_overload(exc):
-                            time.sleep(1.2 * (attempt + 1))
-                            continue
-                        raise
-            raise last_exc  # type: ignore[misc]
+                remaining = deadline - time.monotonic()
+                if remaining <= 4.0:
+                    break
+                try:
+                    kwargs: dict[str, Any] = {
+                        "model": candidate_model,
+                        "input": prompt,
+                        "store": False,
+                        "generation_config": {"temperature": temperature},
+                        "timeout": min(24.0, remaining),
+                        "response_format": {
+                            "type": "text",
+                            "mime_type": "application/json",
+                            "schema": json_schema,
+                        },
+                    }
+                    if system_instruction:
+                        kwargs["system_instruction"] = system_instruction
+                    interaction = client.interactions.create(**kwargs)
+                    raw_json = _strip_json_fences(interaction.output_text or "{}")
+                    return schema_model.model_validate_json(raw_json)
+                except Exception as exc:
+                    last_exc = exc
+                    if self._is_transient_overload(exc):
+                        time.sleep(1.0)
+                        continue
+                    raise
+            raise last_exc or TimeoutError("Hết thời gian chờ phản hồi từ Gemini API.")
 
         schema_prompt = (
             f"{prompt}\n\n"

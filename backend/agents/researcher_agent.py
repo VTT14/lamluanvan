@@ -42,7 +42,7 @@ def _reconstruct_openalex_abstract(inverted_index: dict[str, list[int]] | None) 
 def _search_openalex(query: str, per_page: int = 4) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     try:
-        with httpx.Client(timeout=12.0, headers={"User-Agent": "ScholarStudio/1.0 (mailto:research@local.app)"}) as client:
+        with httpx.Client(timeout=6.0, headers={"User-Agent": "ScholarStudio/1.0 (mailto:research@local.app)"}) as client:
             resp = client.get(
                 "https://api.openalex.org/works",
                 params={"search": query, "per-page": per_page, "select": "id,doi,title,publication_year,authorships,primary_location,abstract_inverted_index"},
@@ -89,7 +89,7 @@ def _search_openalex(query: str, per_page: int = 4) -> list[dict[str, Any]]:
 def _search_arxiv(query: str, max_results: int = 3) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     try:
-        with httpx.Client(timeout=12.0, follow_redirects=True) as client:
+        with httpx.Client(timeout=6.0, follow_redirects=True) as client:
             resp = client.get(
                 "https://export.arxiv.org/api/query",
                 params={"search_query": f"all:{query}", "start": 0, "max_results": max_results},
@@ -136,10 +136,14 @@ def run_research_department(project_id: str, llm: LLMGateway) -> list[dict[str, 
     sources = list_sources(project_id, include_pages=True)
     usable_uploaded = [s for s in sources if s.get("include_in_references", True) and s["source_type"] == "uploaded_file"]
 
-    # Chuẩn hóa metadata (tác giả, năm, tiêu đề chuẩn) cho các file người dùng tải lên
+    # Chuẩn hóa metadata (tối đa 2 file thiếu metadata mỗi lượt để giữ tổng thời gian < 20s trên Vercel)
+    enriched_cnt = 0
     for src in usable_uploaded:
+        if enriched_cnt >= 2:
+            break
         if (not src.get("authors") or not src.get("year")) and src.get("pages"):
-            first_page = src["pages"][0]["text"][:2200]
+            first_page = src["pages"][0]["text"][:1800]
+            enriched_cnt += 1
             try:
                 meta = llm.generate_structured(
                     prompt=(
@@ -211,7 +215,7 @@ def run_research_department(project_id: str, llm: LLMGateway) -> list[dict[str, 
     existing_titles = {s["title"].strip().lower() for s in sources if s.get("title")}
     added_count = 0
 
-    for query in (q_res.queries or [])[:3]:
+    for query in (q_res.queries or [])[:2]:
         add_log(project_id, 2, "Phòng Thu thập Tài liệu", f"Đang tra cứu học thuật với từ khóa: '{query}'...")
         candidates = _search_openalex(query, per_page=4)
         if len(candidates) < 2:

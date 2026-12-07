@@ -636,15 +636,28 @@ async function driveStepPipeline(projectId) {
   $("liveIndicator").classList.remove("hidden");
   _startExecTelemetry(state.bundle?.project);
 
+  let transientRetries = 0;
   try {
     while (state.currentProjectId === projectId && !state.pauseRequested) {
       await ensureProjectRestoredIfColdStart(projectId);
       _startExecTelemetry(state.bundle?.project);
-      const res = await api(`/api/projects/${projectId}/run-step`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ settings_override: getCachedSettings() }),
-      });
+      let res;
+      try {
+        res = await api(`/api/projects/${projectId}/run-step`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ settings_override: getCachedSettings() }),
+        });
+        transientRetries = 0;
+      } catch (stepErr) {
+        if ((stepErr.status === 504 || stepErr.status === 502 || stepErr.status === 503) && transientRetries < 2) {
+          transientRetries += 1;
+          toast(`⏳ Máy chủ phản hồi chậm (HTTP ${stepErr.status}) — Đang tự động gọi lại lần ${transientRetries}...`);
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+        throw stepErr;
+      }
 
       if (state.currentProjectId !== projectId) break;
       applyBundleUpdate(res, false);
