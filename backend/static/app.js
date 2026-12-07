@@ -218,31 +218,34 @@ async function loadSettings() {
     }
     if (localS.provider) s.provider = localS.provider;
 
+    const upgradeModel = (val, deprecatedSet, replacement) => (!val || deprecatedSet.has(val) ? replacement : val);
+    const oldOpenAI = new Set(["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o4-mini"]);
+    const oldClaude = new Set(["claude-3-5-haiku-latest", "claude-3-7-sonnet-latest", "claude-sonnet-4-5"]);
+    const oldDeepSeek = new Set(["deepseek-chat", "deepseek-reasoner"]);
+    const oldGroq = new Set(["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]);
+
     $("setProvider").value = s.provider || "gemini";
     $("setGeminiKey").value = s.gemini_api_key || "";
     $("setGeminiFast").value = s.gemini_fast_model || "gemini-3.5-flash-lite";
-    $("setGeminiDeep").value = s.gemini_deep_model || "gemini-3.5-flash-lite";
+    $("setGeminiDeep").value = s.gemini_deep_model || "gemini-4-hydrogen";
     $("setOpenAIKey").value = s.openai_api_key || "";
     $("setOpenAIBase").value = s.openai_base_url || "https://api.openai.com/v1";
-    $("setOpenAIFast").value = s.openai_fast_model || "gpt-4o-mini";
-    $("setOpenAIDeep").value = s.openai_deep_model || "gpt-4o";
+    $("setOpenAIFast").value = upgradeModel(s.openai_fast_model, oldOpenAI, "gpt-6-luna");
+    $("setOpenAIDeep").value = upgradeModel(s.openai_deep_model, oldOpenAI, "gpt-6.2-sol");
     $("setClaudeKey").value = s.claude_api_key || "";
-    $("setClaudeFast").value = s.claude_fast_model || "claude-3-5-haiku-latest";
-    $("setClaudeDeep").value = s.claude_deep_model || "claude-sonnet-4-5";
+    $("setClaudeFast").value = upgradeModel(s.claude_fast_model, oldClaude, "claude-haiku-5-5");
+    $("setClaudeDeep").value = upgradeModel(s.claude_deep_model, oldClaude, "claude-sonnet-5-5");
     $("setDeepSeekKey").value = s.deepseek_api_key || "";
-    $("setDeepSeekFast").value = s.deepseek_fast_model || "deepseek-chat";
-    $("setDeepSeekDeep").value = s.deepseek_deep_model || "deepseek-chat";
-    const deprecatedGroq = new Set(["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]);
-    const gFast = !s.groq_fast_model || deprecatedGroq.has(s.groq_fast_model) ? "openai/gpt-oss-20b" : s.groq_fast_model;
-    const gDeep = !s.groq_deep_model || deprecatedGroq.has(s.groq_deep_model) ? "openai/gpt-oss-120b" : s.groq_deep_model;
+    $("setDeepSeekFast").value = upgradeModel(s.deepseek_fast_model, oldDeepSeek, "deepseek-flash");
+    $("setDeepSeekDeep").value = upgradeModel(s.deepseek_deep_model, oldDeepSeek, "deepseek-v4-pro");
     $("setGroqKey").value = s.groq_api_key || "";
-    $("setGroqFast").value = gFast;
-    $("setGroqDeep").value = gDeep;
+    $("setGroqFast").value = upgradeModel(s.groq_fast_model, oldGroq, "openai/gpt-oss-20b");
+    $("setGroqDeep").value = upgradeModel(s.groq_deep_model, oldGroq, "openai/gpt-oss-120b");
     $("setOpenRouterKey").value = s.openrouter_api_key || "";
-    $("setOpenRouterFast").value = s.openrouter_fast_model || "deepseek/deepseek-chat-v3-0324:free";
-    $("setOpenRouterDeep").value = s.openrouter_deep_model || "anthropic/claude-3.7-sonnet";
+    $("setOpenRouterFast").value = s.openrouter_fast_model || "google/gemini-3.5-flash-lite";
+    $("setOpenRouterDeep").value = s.openrouter_deep_model || "anthropic/claude-sonnet-5-5";
     $("setOllamaBase").value = s.ollama_base_url || "http://localhost:11434/v1";
-    $("setOllamaModel").value = s.ollama_model || "qwen2.5:14b";
+    $("setOllamaModel").value = s.ollama_model || "qwen3.8:27b";
 
     $("envGeminiHint").classList.toggle("hidden", !serverS.has_env_gemini_key);
     updateProviderBoxes();

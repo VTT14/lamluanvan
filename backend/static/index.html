@@ -552,21 +552,21 @@
           </button>
 
           <button type="button" class="provider-card" data-provider="openai">
-            <div class="pc-head"><span class="pc-icon">🤖</span><span class="badge badge-slate">GPT-4.1/4o</span></div>
+            <div class="pc-head"><span class="pc-icon">🤖</span><span class="badge badge-slate">GPT-6.2</span></div>
             <div class="pc-name">OpenAI</div>
-            <div class="pc-desc">ChatGPT & Custom URL</div>
+            <div class="pc-desc">Astra / Sol / Luna mới</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="claude">
-            <div class="pc-head"><span class="pc-icon">🧠</span><span class="badge badge-blue">Văn hay</span></div>
+            <div class="pc-head"><span class="pc-icon">🧠</span><span class="badge badge-blue">Claude 5.5</span></div>
             <div class="pc-name">Anthropic Claude</div>
-            <div class="pc-desc">Sonnet 4.5 / 3.7 / Haiku</div>
+            <div class="pc-desc">Sonnet 5.5 / Opus 5.5</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="deepseek">
-            <div class="pc-head"><span class="pc-icon">🐋</span><span class="badge badge-green">Siêu rẻ</span></div>
+            <div class="pc-head"><span class="pc-icon">🐋</span><span class="badge badge-green">V4 1M</span></div>
             <div class="pc-name">DeepSeek</div>
-            <div class="pc-desc">DeepSeek V3 & R1</div>
+            <div class="pc-desc">V4 Flash & V4 Pro</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="groq">
@@ -612,10 +612,11 @@
             </div>
           </div>
           <datalist id="geminiModelPresets">
-            <option value="gemini-3.5-flash-lite">Siêu nhanh & ổn định (Khuyên dùng)</option>
-            <option value="gemini-4-hydrogen">Cân bằng, ngữ cảnh 1M token</option>
-            <option value="gemini-4-carbon">Suy luận chuyên sâu cao cấp</option>
-            <option value="gemini-3.1-flash-lite">Tiết kiệm, tốc độ cao</option>
+            <option value="gemini-3.5-flash-lite">Siêu nhanh & ổn định 1M token (Khuyên dùng)</option>
+            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen — Cân bằng 1M token</option>
+            <option value="gemini-4-carbon">Gemini 4 Carbon — Suy luận học thuật hàng đầu</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash — Tốc độ cao</option>
+            <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite — Siêu tiết kiệm</option>
           </datalist>
         </div>
 
@@ -638,19 +639,18 @@
           <div class="form-grid-2">
             <div class="form-group">
               <label for="setOpenAIFast">Model Nhanh (Phòng 1–3)</label>
-              <input id="setOpenAIFast" type="text" list="openaiModelPresets" value="gpt-4o-mini" />
+              <input id="setOpenAIFast" type="text" list="openaiModelPresets" value="gpt-6-luna" />
             </div>
             <div class="form-group">
               <label for="setOpenAIDeep">Model Viết sâu (Phòng 4–5)</label>
-              <input id="setOpenAIDeep" type="text" list="openaiModelPresets" value="gpt-4o" />
+              <input id="setOpenAIDeep" type="text" list="openaiModelPresets" value="gpt-6.2-sol" />
             </div>
           </div>
           <datalist id="openaiModelPresets">
-            <option value="gpt-4o-mini">Nhanh & tiết kiệm</option>
-            <option value="gpt-4o">Cân bằng, tiếng Việt tốt</option>
-            <option value="gpt-4.1-mini">Thế hệ 4.1 nhanh</option>
-            <option value="gpt-4.1">Thế hệ 4.1 chuyên sâu</option>
-            <option value="o4-mini">Suy luận logic</option>
+            <option value="gpt-6.2-astra">GPT-6.2 Astra — Nghiên cứu & suy luận sâu nhất (1M token)</option>
+            <option value="gpt-6.2-sol">GPT-6.2 Sol — Cân bằng chuyên nghiệp (Khuyên dùng)</option>
+            <option value="gpt-6.1-terra">GPT-6.1 Terra — Nhanh & đa năng</option>
+            <option value="gpt-6-luna">GPT-6 Luna — Siêu nhanh & tiết kiệm</option>
           </datalist>
         </div>
 
@@ -669,17 +669,19 @@
           <div class="form-grid-2">
             <div class="form-group">
               <label for="setClaudeFast">Model Đọc tài liệu (Phòng 1–3)</label>
-              <input id="setClaudeFast" type="text" list="claudeModelPresets" value="claude-3-5-haiku-latest" />
+              <input id="setClaudeFast" type="text" list="claudeModelPresets" value="claude-haiku-5-5" />
             </div>
             <div class="form-group">
               <label for="setClaudeDeep">Model Viết luận văn (Phòng 4–5)</label>
-              <input id="setClaudeDeep" type="text" list="claudeModelPresets" value="claude-sonnet-4-5" />
+              <input id="setClaudeDeep" type="text" list="claudeModelPresets" value="claude-sonnet-5-5" />
             </div>
           </div>
           <datalist id="claudeModelPresets">
-            <option value="claude-sonnet-4-5">Viết học thuật tự nhiên hàng đầu</option>
-            <option value="claude-3-7-sonnet-latest">Sonnet 3.7 cân bằng</option>
-            <option value="claude-3-5-haiku-latest">Haiku nhanh & rẻ</option>
+            <option value="claude-sonnet-5-5">Claude Sonnet 5.5 — Viết học thuật tự nhiên hàng đầu</option>
+            <option value="claude-opus-5-5">Claude Opus 5.5 — Suy luận & viết chuyên sâu nhất</option>
+            <option value="claude-haiku-5-5">Claude Haiku 5.5 — Siêu nhanh & tiết kiệm</option>
+            <option value="claude-sonnet-4-6">Claude Sonnet 4.6</option>
+            <option value="claude-opus-4-6">Claude Opus 4.6</option>
           </datalist>
         </div>
 
@@ -698,16 +700,16 @@
           <div class="form-grid-2">
             <div class="form-group">
               <label for="setDeepSeekFast">Model Đọc tài liệu (Phòng 1–3)</label>
-              <input id="setDeepSeekFast" type="text" list="deepseekModelPresets" value="deepseek-chat" />
+              <input id="setDeepSeekFast" type="text" list="deepseekModelPresets" value="deepseek-flash" />
             </div>
             <div class="form-group">
               <label for="setDeepSeekDeep">Model Viết chuyên sâu (Phòng 4–5)</label>
-              <input id="setDeepSeekDeep" type="text" list="deepseekModelPresets" value="deepseek-chat" />
+              <input id="setDeepSeekDeep" type="text" list="deepseekModelPresets" value="deepseek-v4-pro" />
             </div>
           </div>
           <datalist id="deepseekModelPresets">
-            <option value="deepseek-chat">DeepSeek-V3 (Rẻ, viết tốt)</option>
-            <option value="deepseek-reasoner">DeepSeek-R1 (Suy luận sâu)</option>
+            <option value="deepseek-flash">DeepSeek V4.1 Flash (1M token, siêu nhanh)</option>
+            <option value="deepseek-v4-pro">DeepSeek V4 Pro (1M token, suy luận & viết sâu)</option>
           </datalist>
         </div>
 
@@ -761,19 +763,20 @@
           <div class="form-grid-2">
             <div class="form-group">
               <label for="setOpenRouterFast">Model Nhanh (Phòng 1–3)</label>
-              <input id="setOpenRouterFast" type="text" list="openrouterModelPresets" value="deepseek/deepseek-chat-v3-0324:free" />
+              <input id="setOpenRouterFast" type="text" list="openrouterModelPresets" value="google/gemini-3.5-flash-lite" />
             </div>
             <div class="form-group">
               <label for="setOpenRouterDeep">Model Viết sâu (Phòng 4–5)</label>
-              <input id="setOpenRouterDeep" type="text" list="openrouterModelPresets" value="anthropic/claude-3.7-sonnet" />
+              <input id="setOpenRouterDeep" type="text" list="openrouterModelPresets" value="anthropic/claude-sonnet-5-5" />
             </div>
           </div>
           <datalist id="openrouterModelPresets">
-            <option value="deepseek/deepseek-chat-v3-0324:free">DeepSeek V3 (Miễn phí)</option>
-            <option value="meta-llama/llama-3.3-70b-instruct:free">Llama 3.3 70B (Miễn phí)</option>
-            <option value="anthropic/claude-3.7-sonnet">Claude 3.7 Sonnet</option>
-            <option value="openai/gpt-4o">OpenAI GPT-4o</option>
-            <option value="google/gemini-2.5-pro">Gemini 2.5 Pro</option>
+            <option value="google/gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
+            <option value="google/gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+            <option value="anthropic/claude-sonnet-5-5">Claude Sonnet 5.5</option>
+            <option value="openai/gpt-6.2-sol">OpenAI GPT-6.2 Sol</option>
+            <option value="deepseek/deepseek-flash">DeepSeek V4 Flash</option>
+            <option value="qwen/qwen3.8-27b">Qwen 3.8 27B</option>
           </datalist>
         </div>
 
@@ -785,13 +788,13 @@
           </div>
           <div class="form-group">
             <label for="setOllamaModel">Tên Model đã tải trong Ollama</label>
-            <input id="setOllamaModel" type="text" list="ollamaModelPresets" value="qwen2.5:14b" />
+            <input id="setOllamaModel" type="text" list="ollamaModelPresets" value="qwen3.8:27b" />
           </div>
           <datalist id="ollamaModelPresets">
-            <option value="qwen2.5:14b">Qwen 2.5 14B (Tiếng Việt rất tốt)</option>
-            <option value="gemma3:12b">Gemma 3 12B</option>
-            <option value="deepseek-r1:14b">DeepSeek R1 14B</option>
-            <option value="llama3.1:8b">Llama 3.1 8B (Nhẹ máy)</option>
+            <option value="qwen3.8:27b">Qwen 3.8 27B (Tiếng Việt mới nhất)</option>
+            <option value="gemma4:26b">Gemma 4 26B MoE</option>
+            <option value="gpt-oss:20b">GPT-OSS 20B</option>
+            <option value="qwen2.5:14b">Qwen 2.5 14B (Nhẹ máy)</option>
           </datalist>
         </div>
 

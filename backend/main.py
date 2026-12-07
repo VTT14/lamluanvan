@@ -106,25 +106,25 @@ class SettingsPayload(BaseModel):
     provider: str = "gemini"
     gemini_api_key: str | None = None
     gemini_fast_model: str = "gemini-3.5-flash-lite"
-    gemini_deep_model: str = "gemini-3.5-flash-lite"
+    gemini_deep_model: str = "gemini-4-hydrogen"
     openai_api_key: str | None = None
     openai_base_url: str = "https://api.openai.com/v1"
-    openai_fast_model: str = "gpt-4o-mini"
-    openai_deep_model: str = "gpt-4o"
+    openai_fast_model: str = "gpt-6-luna"
+    openai_deep_model: str = "gpt-6.2-sol"
     claude_api_key: str | None = None
-    claude_fast_model: str = "claude-3-5-haiku-latest"
-    claude_deep_model: str = "claude-sonnet-4-5"
+    claude_fast_model: str = "claude-haiku-5-5"
+    claude_deep_model: str = "claude-sonnet-5-5"
     deepseek_api_key: str | None = None
-    deepseek_fast_model: str = "deepseek-chat"
-    deepseek_deep_model: str = "deepseek-chat"
+    deepseek_fast_model: str = "deepseek-flash"
+    deepseek_deep_model: str = "deepseek-v4-pro"
     groq_api_key: str | None = None
     groq_fast_model: str = "openai/gpt-oss-20b"
     groq_deep_model: str = "openai/gpt-oss-120b"
     openrouter_api_key: str | None = None
-    openrouter_fast_model: str = "deepseek/deepseek-chat-v3-0324:free"
-    openrouter_deep_model: str = "anthropic/claude-3.7-sonnet"
+    openrouter_fast_model: str = "google/gemini-3.5-flash-lite"
+    openrouter_deep_model: str = "anthropic/claude-sonnet-5-5"
     ollama_base_url: str = "http://localhost:11434/v1"
-    ollama_model: str = "qwen2.5:14b"
+    ollama_model: str = "qwen3.8:27b"
 
 
 class SampleChoicePayload(BaseModel):

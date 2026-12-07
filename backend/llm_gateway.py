@@ -100,22 +100,31 @@ class LLMGateway:
                 self.settings.get("gemini_deep_model")
                 if is_deep
                 else self.settings.get("gemini_fast_model")
-            ) or "gemini-3.5-flash-lite"
-            if any(model.startswith(dep) for dep in ("gemini-1.5", "gemini-2.0", "gemini-2.5")):
-                model = "gemini-3.5-flash-lite"
+            ) or ("gemini-4-hydrogen" if is_deep else "gemini-3.5-flash-lite")
+            if any(model.startswith(dep) for dep in ("gemini-1.5", "gemini-2.0", "gemini-2.5", "gemini-4-argon")):
+                model = "gemini-4-hydrogen" if is_deep else "gemini-3.5-flash-lite"
             return model
         if self.provider == "openai":
-            return (
+            model = (
                 self.settings.get("openai_deep_model") if is_deep else self.settings.get("openai_fast_model")
-            ) or ("gpt-4o" if is_deep else "gpt-4o-mini")
+            ) or ("gpt-6.2-sol" if is_deep else "gpt-6-luna")
+            if model in ("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o4-mini"):
+                model = "gpt-6.2-sol" if is_deep else "gpt-6-luna"
+            return model
         if self.provider == "claude":
-            return (
+            model = (
                 self.settings.get("claude_deep_model") if is_deep else self.settings.get("claude_fast_model")
-            ) or ("claude-sonnet-4-5" if is_deep else "claude-3-5-haiku-latest")
+            ) or ("claude-sonnet-5-5" if is_deep else "claude-haiku-5-5")
+            if model in ("claude-3-5-haiku-latest", "claude-3-7-sonnet-latest", "claude-sonnet-4-5"):
+                model = "claude-sonnet-5-5" if is_deep else "claude-haiku-5-5"
+            return model
         if self.provider == "deepseek":
-            return (
+            model = (
                 self.settings.get("deepseek_deep_model") if is_deep else self.settings.get("deepseek_fast_model")
-            ) or "deepseek-chat"
+            ) or ("deepseek-v4-pro" if is_deep else "deepseek-flash")
+            if model in ("deepseek-chat", "deepseek-reasoner"):
+                model = "deepseek-v4-pro" if is_deep else "deepseek-flash"
+            return model
         if self.provider == "groq":
             model = (
                 self.settings.get("groq_deep_model") if is_deep else self.settings.get("groq_fast_model")
@@ -126,9 +135,9 @@ class LLMGateway:
         if self.provider == "openrouter":
             return (
                 self.settings.get("openrouter_deep_model") if is_deep else self.settings.get("openrouter_fast_model")
-            ) or ("anthropic/claude-3.7-sonnet" if is_deep else "deepseek/deepseek-chat-v3-0324:free")
+            ) or ("anthropic/claude-sonnet-5-5" if is_deep else "google/gemini-3.5-flash-lite")
         if self.provider == "ollama":
-            return self.settings.get("ollama_model") or "qwen2.5:14b"
+            return self.settings.get("ollama_model") or "qwen3.8:27b"
         return "mock-model"
 
     def _get_gemini_client(self) -> genai.Client:
