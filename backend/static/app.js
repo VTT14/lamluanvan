@@ -667,7 +667,10 @@ async function driveStepPipeline(projectId) {
   } finally {
     state.stepRunnerActive = false;
     _stopExecTelemetry();
-    $("liveIndicator").classList.toggle("hidden", !ACTIVE_STATUSES.has(state.bundle?.project?.status));
+    $("liveIndicator").classList.toggle("hidden", true);
+    if (state.bundle?.project) {
+      renderHeaderAndDepartments();
+    }
   }
 }
 
@@ -730,8 +733,10 @@ function renderHeaderAndDepartments() {
   $("liveIndicator").classList.toggle("hidden", !ACTIVE_STATUSES.has(p.status));
 
   const isFailed = p.status === "failed";
+  const isPausedMidway = ACTIVE_STATUSES.has(p.status) && !state.stepRunnerActive;
   $("wsErrorBanner").classList.toggle("hidden", !isFailed);
-  $("btnRetryProject").classList.toggle("hidden", !isFailed);
+  $("btnRetryProject").classList.toggle("hidden", !(isFailed || isPausedMidway));
+  $("btnRetryProject").textContent = isFailed ? "🔄 Chạy tiếp từ bước dừng" : "▶️ Tiếp tục chạy dự án";
   if (isFailed) {
     $("wsErrorText").textContent = p.error_message || "Đã xảy ra lỗi kết nối API.";
   }
@@ -1534,9 +1539,12 @@ function initEvents() {
     if (!state.currentProjectId) return;
     const pid = state.currentProjectId;
     await ensureProjectRestoredIfColdStart(pid);
-    const bundle = await api(`/api/projects/${pid}/retry`, { method: "POST" });
-    applyBundleUpdate(bundle, true);
-    toast("Đang tiếp tục tiến trình...");
+    const curStatus = state.bundle?.project?.status;
+    if (curStatus === "failed") {
+      const bundle = await api(`/api/projects/${pid}/retry`, { method: "POST" });
+      applyBundleUpdate(bundle, true);
+    }
+    toast("▶️ Đang tiếp tục chạy dự án từ đúng bước đang dở...");
     driveStepPipeline(pid);
   };
   $("btnRetryProject").addEventListener("click", retryHandler);
@@ -1619,7 +1627,25 @@ function initEvents() {
     });
     await loadSettings();
     $("modalSettings").classList.add("hidden");
-    toast("Đã lưu cấu hình nguồn AI.");
+
+    // Nếu người dùng đang mở 1 dự án bị tạm dừng (do hết quota model cũ hoặc bấm Tạm dừng) -> tự động chạy tiếp ngay bằng model mới!
+    const curProj = state.bundle?.project;
+    if (
+      state.currentProjectId &&
+      curProj &&
+      (curProj.status === "failed" || (ACTIVE_STATUSES.has(curProj.status) && !state.stepRunnerActive))
+    ) {
+      const pid = state.currentProjectId;
+      await ensureProjectRestoredIfColdStart(pid);
+      if (curProj.status === "failed") {
+        const resumed = await api(`/api/projects/${pid}/retry`, { method: "POST" });
+        applyBundleUpdate(resumed, true);
+      }
+      toast(`🔄 Đã đổi sang ${payload.provider.toUpperCase()} — Tự động chạy tiếp dự án từ điểm dừng!`);
+      driveStepPipeline(pid);
+    } else {
+      toast("Đã lưu cấu hình nguồn AI.");
+    }
   });
 
   $("btnTestAI").addEventListener("click", async () => {
