@@ -232,9 +232,12 @@ async function loadSettings() {
     $("setDeepSeekKey").value = s.deepseek_api_key || "";
     $("setDeepSeekFast").value = s.deepseek_fast_model || "deepseek-chat";
     $("setDeepSeekDeep").value = s.deepseek_deep_model || "deepseek-chat";
+    const deprecatedGroq = new Set(["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]);
+    const gFast = !s.groq_fast_model || deprecatedGroq.has(s.groq_fast_model) ? "openai/gpt-oss-20b" : s.groq_fast_model;
+    const gDeep = !s.groq_deep_model || deprecatedGroq.has(s.groq_deep_model) ? "openai/gpt-oss-120b" : s.groq_deep_model;
     $("setGroqKey").value = s.groq_api_key || "";
-    $("setGroqFast").value = s.groq_fast_model || "openai/gpt-oss-20b";
-    $("setGroqDeep").value = s.groq_deep_model || "openai/gpt-oss-120b";
+    $("setGroqFast").value = gFast;
+    $("setGroqDeep").value = gDeep;
     $("setOpenRouterKey").value = s.openrouter_api_key || "";
     $("setOpenRouterFast").value = s.openrouter_fast_model || "deepseek/deepseek-chat-v3-0324:free";
     $("setOpenRouterDeep").value = s.openrouter_deep_model || "anthropic/claude-3.7-sonnet";
@@ -1572,6 +1575,14 @@ function initEvents() {
     card.addEventListener("click", () => {
       $("setProvider").value = card.getAttribute("data-provider");
       updateProviderBoxes();
+    });
+  });
+
+  document.querySelectorAll("button[data-quick-groq]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const [fastM, deepM] = (btn.getAttribute("data-quick-groq") || "").split("|");
+      if (fastM) $("setGroqFast").value = fastM;
+      if (deepM) $("setGroqDeep").value = deepM;
     });
   });
 

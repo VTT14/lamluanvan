@@ -82,9 +82,12 @@ class LLMGateway:
                 self.settings.get("deepseek_deep_model") if is_deep else self.settings.get("deepseek_fast_model")
             ) or "deepseek-chat"
         if self.provider == "groq":
-            return (
+            model = (
                 self.settings.get("groq_deep_model") if is_deep else self.settings.get("groq_fast_model")
             ) or ("openai/gpt-oss-120b" if is_deep else "openai/gpt-oss-20b")
+            if model in ("llama-3.1-8b-instant", "llama-3.3-70b-versatile"):
+                model = "openai/gpt-oss-120b" if is_deep else "openai/gpt-oss-20b"
+            return model
         if self.provider == "openrouter":
             return (
                 self.settings.get("openrouter_deep_model") if is_deep else self.settings.get("openrouter_fast_model")
@@ -334,7 +337,14 @@ class LLMGateway:
                 kwargs_oai["temperature"] = temperature
             if self.provider in ("openai", "deepseek", "groq", "ollama") and not model.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
                 kwargs_oai["response_format"] = {"type": "json_object"}
-            resp = client.chat.completions.create(**kwargs_oai)
+            try:
+                resp = client.chat.completions.create(**kwargs_oai)
+            except Exception as exc:
+                if "response_format" in kwargs_oai and ("json" in str(exc).lower() or "400" in str(exc)):
+                    kwargs_oai.pop("response_format", None)
+                    resp = client.chat.completions.create(**kwargs_oai)
+                else:
+                    raise
             raw_json = _strip_json_fences(resp.choices[0].message.content or "{}")
             return schema_model.model_validate_json(raw_json)
 

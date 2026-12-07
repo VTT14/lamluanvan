@@ -733,12 +733,16 @@
             </div>
           </div>
           <datalist id="groqModelPresets">
-            <option value="openai/gpt-oss-120b">GPT-OSS 120B — Viết chuyên sâu hàng đầu (30 RPM)</option>
-            <option value="qwen/qwen3.8-27b">Qwen 3.8 27B — Tiếng Việt & học thuật rất mượt (30 RPM)</option>
+            <option value="openai/gpt-oss-120b">GPT-OSS 120B — Viết chuyên sâu (30 RPM)</option>
+            <option value="qwen/qwen3.8-27b">Qwen 3.8 27B — Tiếng Việt rất mượt (30 RPM)</option>
             <option value="openai/gpt-oss-20b">GPT-OSS 20B — Đọc lọc & lập đề cương nhanh (30 RPM)</option>
-            <option value="llama-3.3-70b-versatile">Llama 3.3 70B dự phòng</option>
-            <option value="llama-3.1-8b-instant">Llama 3.1 8B dự phòng</option>
           </datalist>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px;">
+            <span class="muted-sm">Chọn nhanh:</span>
+            <button type="button" class="icon-act-btn" data-quick-groq="openai/gpt-oss-20b|openai/gpt-oss-120b">⚡ GPT-OSS 20B + 120B</button>
+            <button type="button" class="icon-act-btn" data-quick-groq="qwen/qwen3.8-27b|qwen/qwen3.8-27b">✨ Qwen 3.8 27B</button>
+            <button type="button" class="icon-act-btn" data-quick-groq="qwen/qwen3.8-27b|openai/gpt-oss-120b">🔥 Qwen 3.8 + GPT-OSS 120B</button>
+          </div>
         </div>
 
         <!-- OPENROUTER -->
