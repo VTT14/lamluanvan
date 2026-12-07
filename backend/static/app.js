@@ -22,6 +22,9 @@ const state = {
   selectedFiles: [],
   explicitSamples: new Set(),
   stepRunnerActive: false,
+  pauseRequested: false,
+  execTimerHandle: null,
+  execStartTs: 0,
   isServerless: false,
   editingSectionKey: null,
   editingSourceId: null,
@@ -240,6 +243,9 @@ function updateProviderBoxes() {
   $("cfgGemini").classList.toggle("hidden", p !== "gemini");
   $("cfgOpenAI").classList.toggle("hidden", p !== "openai");
   $("cfgOllama").classList.toggle("hidden", p !== "ollama");
+  document.querySelectorAll(".provider-card").forEach((card) => {
+    card.classList.toggle("active", card.getAttribute("data-provider") === p);
+  });
 }
 
 function collectSettingsPayload() {
@@ -545,14 +551,52 @@ function applyBundleUpdate(bundle, preserveOutlineEdits = false) {
   }
 }
 
+function _startExecTelemetry(project) {
+  const bar = $("apiExecutionBar");
+  bar.classList.remove("hidden");
+  const s = getCachedSettings();
+  const prov = (s.provider || "gemini").toUpperCase();
+  const mdl =
+    s.provider === "openai"
+      ? s.openai_deep_model || "gpt-4o"
+      : s.provider === "ollama"
+        ? s.ollama_model || "qwen2.5:14b"
+        : s.gemini_fast_model || "gemini-3.5-flash-lite";
+  $("apiExecModelPill").textContent = `⚡ ${prov} • ${mdl}`;
+  const [stLabel] = STATUS_LABELS[project?.status] || ["Đang kết nối API..."];
+  $("apiExecTitle").textContent = stLabel;
+
+  if (!state.execTimerHandle) {
+    state.execStartTs = Date.now();
+    $("apiExecTimer").textContent = "00:00";
+    state.execTimerHandle = setInterval(() => {
+      const sec = Math.floor((Date.now() - state.execStartTs) / 1000);
+      const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+      const ss = String(sec % 60).padStart(2, "0");
+      $("apiExecTimer").textContent = `${mm}:${ss}`;
+    }, 500);
+  }
+}
+
+function _stopExecTelemetry() {
+  $("apiExecutionBar").classList.add("hidden");
+  if (state.execTimerHandle) {
+    clearInterval(state.execTimerHandle);
+    state.execTimerHandle = null;
+  }
+}
+
 async function driveStepPipeline(projectId) {
   if (state.stepRunnerActive) return;
   state.stepRunnerActive = true;
+  state.pauseRequested = false;
   $("liveIndicator").classList.remove("hidden");
+  _startExecTelemetry(state.bundle?.project);
 
   try {
-    while (state.currentProjectId === projectId) {
+    while (state.currentProjectId === projectId && !state.pauseRequested) {
       await ensureProjectRestoredIfColdStart(projectId);
+      _startExecTelemetry(state.bundle?.project);
       const res = await api(`/api/projects/${projectId}/run-step`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -567,11 +611,15 @@ async function driveStepPipeline(projectId) {
         break;
       }
     }
+    if (state.pauseRequested) {
+      toast("⏸️ Đã tạm dừng gọi API. Bạn có thể bấm 'Chạy tiếp' bất cứ lúc nào.");
+    }
   } catch (err) {
     console.error("Step pipeline error:", err);
     toast(`⚠️ Tạm dừng: ${err.message}`);
   } finally {
     state.stepRunnerActive = false;
+    _stopExecTelemetry();
     $("liveIndicator").classList.toggle("hidden", !ACTIVE_STATUSES.has(state.bundle?.project?.status));
   }
 }
@@ -814,17 +862,22 @@ function renderOutlineEditor() {
 function renderLogs(logs) {
   const box = $("logsContainer");
   if (!logs.length) {
-    box.innerHTML = `<div class="empty-hint">Chưa có nhật ký hoạt động.</div>`;
+    box.innerHTML = `<div class="empty-hint">Chưa có sự kiện API nào được ghi nhận.</div>`;
     return;
   }
+  const icons = { success: "✓", warn: "⚠", error: "✕", info: "›" };
   box.innerHTML = logs
     .slice()
     .reverse()
     .map((lg) => {
       const timeStr = (lg.created_at || "").slice(11, 19);
+      const icon = icons[lg.level] || "›";
       return `
         <div class="log-entry ${escapeHtml(lg.level)}">
-          <div class="log-meta">[Phòng ${lg.department}] ${escapeHtml(lg.agent_name)} • ${escapeHtml(timeStr)}</div>
+          <div class="log-meta">
+            <span>${icon} [P${lg.department}] ${escapeHtml(lg.agent_name)}</span>
+            <span style="opacity:0.75;">${escapeHtml(timeStr)}</span>
+          </div>
           <div>${escapeHtml(lg.message)}</div>
         </div>
       `;
@@ -1432,6 +1485,31 @@ function initEvents() {
     }
   });
 
+  // Pause API execution
+  $("btnPausePipeline").addEventListener("click", () => {
+    state.pauseRequested = true;
+    $("apiExecTitle").textContent = "Đang tạm dừng sau chặng hiện tại...";
+  });
+
+  // Provider Card selector & Show/Hide API Key eye toggle
+  document.querySelectorAll(".provider-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      $("setProvider").value = card.getAttribute("data-provider");
+      updateProviderBoxes();
+    });
+  });
+
+  document.querySelectorAll("button[data-toggle-secret]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.getAttribute("data-toggle-secret");
+      const inp = $(targetId);
+      if (!inp) return;
+      const isPwd = inp.type === "password";
+      inp.type = isPwd ? "text" : "password";
+      btn.textContent = isPwd ? "🙈" : "👁️";
+    });
+  });
+
   // Settings Modal
   $("btnOpenSettings").addEventListener("click", () => {
     loadSettings();
@@ -1439,7 +1517,6 @@ function initEvents() {
     $("modalSettings").classList.remove("hidden");
   });
   $("btnCloseSettings").addEventListener("click", () => $("modalSettings").classList.add("hidden"));
-  $("setProvider").addEventListener("change", updateProviderBoxes);
 
   $("btnSaveSettings").addEventListener("click", async () => {
     const payload = collectSettingsPayload();
@@ -1457,8 +1534,9 @@ function initEvents() {
   $("btnTestAI").addEventListener("click", async () => {
     const box = $("testResultBox");
     box.className = "test-result";
-    box.textContent = "Đang kiểm tra kết nối tới mô hình AI...";
+    box.textContent = "⏳ Đang gửi ping kiểm tra kết nối tới máy chủ API...";
     box.classList.remove("hidden");
+    const t0 = performance.now();
     try {
       const payload = collectSettingsPayload();
       const res = await api("/api/settings/test", {
@@ -1466,12 +1544,13 @@ function initEvents() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      const ms = Math.round(performance.now() - t0);
       setCachedSettings(payload);
       box.classList.add("ok");
-      box.textContent = `✓ Kết nối thành công (${res.provider} / ${res.model}): "${res.reply}"`;
+      box.innerHTML = `<strong>✓ Kết nối API thành công (${ms} ms)</strong> — Provider: <code>${escapeHtml(res.provider)}</code> • Model: <code>${escapeHtml(res.model)}</code> • Phản hồi: "${escapeHtml(res.reply)}"`;
     } catch (e) {
       box.classList.add("err");
-      box.textContent = `✕ Lỗi kết nối: ${e.message}`;
+      box.textContent = `✕ Lỗi kết nối API: ${e.message}`;
     }
   });
 }
