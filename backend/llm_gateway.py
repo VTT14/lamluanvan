@@ -189,6 +189,74 @@ class LLMGateway:
                 chain.append(m)
         return chain
 
+    def _groq_fallback_chain(self, primary_model: str, tier: str = "fast") -> list[str]:
+        if tier == "deep":
+            candidates = [primary_model, "qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+        else:
+            candidates = [primary_model, "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+        chain: list[str] = []
+        for m in candidates:
+            if m and m not in chain:
+                chain.append(m)
+        return chain
+
+    @staticmethod
+    def _parse_retry_after_seconds(exc: Exception) -> float | None:
+        msg = str(exc)
+        m_ms = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*ms", msg, flags=re.IGNORECASE)
+        if m_ms:
+            return max(0.5, float(m_ms.group(1)) / 1000.0 + 0.35)
+        m_s = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*s", msg, flags=re.IGNORECASE)
+        if m_s:
+            return min(15.0, float(m_s.group(1)) + 0.5)
+        if "429" in msg or "rate limit" in msg.lower():
+            return 2.0
+        return None
+
+    def _openai_compat_chat_with_retry(
+        self,
+        client: OpenAI,
+        primary_model: str,
+        tier: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        want_json: bool = False,
+    ) -> str:
+        models_to_try = self._groq_fallback_chain(primary_model, tier=tier) if self.provider == "groq" else [primary_model]
+        last_exc: Exception | None = None
+
+        for mdl in models_to_try:
+            for attempt in range(3):
+                kwargs_oai: dict[str, Any] = {"model": mdl, "messages": messages, "max_tokens": 4096}
+                if not mdl.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
+                    kwargs_oai["temperature"] = temperature
+                if want_json and self.provider in ("openai", "deepseek", "groq", "ollama") and not mdl.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
+                    kwargs_oai["response_format"] = {"type": "json_object"}
+                try:
+                    resp = client.chat.completions.create(**kwargs_oai)
+                    return (resp.choices[0].message.content or "").strip()
+                except Exception as exc:
+                    last_exc = exc
+                    msg_l = str(exc).lower()
+                    # Nếu model không hỗ trợ response_format json_object thì bỏ flag và gọi lại ngay
+                    if "response_format" in kwargs_oai and ("json" in msg_l or "400" in msg_l):
+                        kwargs_oai.pop("response_format", None)
+                        try:
+                            resp = client.chat.completions.create(**kwargs_oai)
+                            return (resp.choices[0].message.content or "").strip()
+                        except Exception as exc2:
+                            last_exc = exc2
+                            exc = exc2
+                    wait_s = self._parse_retry_after_seconds(exc)
+                    if wait_s is not None:
+                        if wait_s <= 8.0 and attempt < 2:
+                            time.sleep(wait_s)
+                            continue
+                        # Nếu phải chờ lâu hơn 8s trên Groq -> nhảy sang model dự phòng có bucket 8K TPM riêng
+                        break
+                    raise
+        raise last_exc  # type: ignore[misc]
+
     @staticmethod
     def _is_transient_overload(exc: Exception) -> bool:
         msg = str(exc).lower()
@@ -295,11 +363,14 @@ class LLMGateway:
             if system_instruction:
                 messages.append({"role": "system", "content": system_instruction})
             messages.append({"role": "user", "content": prompt})
-            kwargs_oai: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 4096}
-            if not model.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
-                kwargs_oai["temperature"] = temperature
-            resp = client.chat.completions.create(**kwargs_oai)
-            raw_out = (resp.choices[0].message.content or "").strip()
+            raw_out = self._openai_compat_chat_with_retry(
+                client=client,
+                primary_model=model,
+                tier=tier,
+                messages=messages,
+                temperature=temperature,
+                want_json=False,
+            )
             return re.sub(r"<think>[\s\S]*?</think>", "", raw_out, flags=re.IGNORECASE).strip()
 
         raise LLMConfigurationError(f"Nguồn AI không hợp lệ: {self.provider}")
@@ -375,20 +446,14 @@ class LLMGateway:
                 if system_instruction:
                     messages.append({"role": "system", "content": system_instruction})
                 messages.append({"role": "user", "content": schema_prompt + extra_hint})
-                kwargs_oai: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 4096}
-                if not model.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
-                    kwargs_oai["temperature"] = temperature
-                if self.provider in ("openai", "deepseek", "groq", "ollama") and not model.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
-                    kwargs_oai["response_format"] = {"type": "json_object"}
-                try:
-                    resp = client.chat.completions.create(**kwargs_oai)
-                except Exception as exc:
-                    if "response_format" in kwargs_oai and ("json" in str(exc).lower() or "400" in str(exc)):
-                        kwargs_oai.pop("response_format", None)
-                        resp = client.chat.completions.create(**kwargs_oai)
-                    else:
-                        raise
-                raw_text = resp.choices[0].message.content or "{}"
+                raw_text = self._openai_compat_chat_with_retry(
+                    client=client,
+                    primary_model=model,
+                    tier=tier,
+                    messages=messages,
+                    temperature=temperature,
+                    want_json=True,
+                )
                 for candidate_json in (_strip_json_fences(raw_text), _repair_truncated_json(raw_text)):
                     try:
                         return schema_model.model_validate_json(candidate_json)

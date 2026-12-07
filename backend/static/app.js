@@ -653,6 +653,10 @@ async function driveStepPipeline(projectId) {
       if (!res.needs_more_steps || res.paused_for_user || !ACTIVE_STATUSES.has(res.project.status)) {
         break;
       }
+      // Nhịp nghỉ nhẹ 1.2s giữa các chặng khi dùng Groq Free để hạn chế chạm trần TPM
+      if ((getCachedSettings().provider || "") === "groq") {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
     }
     if (state.pauseRequested) {
       toast("⏸️ Đã tạm dừng gọi API. Bạn có thể bấm 'Chạy tiếp' bất cứ lúc nào.");
