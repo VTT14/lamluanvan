@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from backend.agents.humanizer_agent import HUMANIZER_WRITING_RULES, humanize_section_text
 from backend.database import (
     add_log,
     get_project,
@@ -116,18 +117,36 @@ QUY TẮC BẮT BUỘC KHI VIẾT:
 2. Văn phong học thuật tiếng Việt chuẩn mực, khách quan, lập luận sắc bén, chia đoạn hợp lý, chuyển đoạn tự nhiên.
 3. KHI TRÍCH DẪN NGUỒN: BẮT BUỘC đặt mã định danh chính xác dạng `[SRC-01]` hoặc `[SRC-01, SRC-02]` ngay cuối mệnh đề/câu sử dụng thông tin đó (trước dấu chấm câu).
 4. TUYỆT ĐỐI KHÔNG tự bịa tên tác giả, năm xuất bản hay mã `[SRC-xx]` nằm ngoài danh sách hợp lệ ở trên.
+{HUMANIZER_WRITING_RULES if project.get('humanize_enabled', True) else ''}
 """
     draft = llm.generate_text(
         prompt=prompt,
         system_instruction=(
             "Bạn là Chuyên gia Biên tập Luận văn & Báo cáo Nghiên cứu cấp cao. "
-            "Bạn viết sâu sắc, mạch lạc, giàu hàm lượng học thuật và tuân thủ tuyệt đối kỷ luật trích dẫn nguồn [SRC-xx]."
+            "Bạn viết sâu sắc, mạch lạc, tự nhiên như học giả thật (không mang văn phong AI khuôn mẫu) "
+            "và tuân thủ tuyệt đối kỷ luật trích dẫn nguồn [SRC-xx]."
         ),
         tier="deep",
         temperature=0.35,
     )
 
     cleaned_draft = _strip_leading_duplicate_heading(draft, sec_title, sec_key)
+    if project.get("humanize_enabled", True):
+        cleaned_draft, h_meta = humanize_section_text(
+            content_md=cleaned_draft,
+            section_title=sec_title,
+            project_title=project["title"],
+            llm=llm,
+        )
+        reduced = max(0, h_meta["before"]["total_tells"] - h_meta["after"]["total_tells"])
+        if reduced > 0 and not h_meta.get("fallback_used"):
+            add_log(
+                project_id,
+                4,
+                "Humanizer (Khử văn AI)",
+                f"Đã tinh chỉnh tự nhiên hóa mục {sec_key} (giảm {reduced} mẫu câu khuôn mẫu AI, bảo toàn 100% trích dẫn).",
+            )
+
     wc = _count_words(cleaned_draft)
     update_section_by_key(
         project_id,

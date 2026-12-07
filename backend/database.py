@@ -198,6 +198,7 @@ def init_db() -> None:
                     citation_style TEXT NOT NULL DEFAULT 'apa7',
                     target_length TEXT NOT NULL DEFAULT 'medium',
                     auto_search INTEGER NOT NULL DEFAULT 1,
+                    humanize_enabled INTEGER NOT NULL DEFAULT 1,
                     status TEXT NOT NULL DEFAULT 'created',
                     current_department INTEGER NOT NULL DEFAULT 1,
                     detected_sample_source_id INTEGER,
@@ -288,14 +289,17 @@ def init_db() -> None:
             ]
             for s in stmts:
                 db.execute(s)
-            # Safe migration for existing databases that were created before `user_id` existed on `projects`
+            # Safe migration for existing databases that were created before `user_id` / `humanize_enabled` existed
             try:
                 if db.is_pg:
                     db.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT ''")
+                    db.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS humanize_enabled INTEGER NOT NULL DEFAULT 1")
                 else:
                     cols = [r["name"] for r in db.fetchall("PRAGMA table_info(projects)")]
                     if "user_id" not in cols:
                         db.execute("ALTER TABLE projects ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")
+                    if "humanize_enabled" not in cols:
+                        db.execute("ALTER TABLE projects ADD COLUMN humanize_enabled INTEGER NOT NULL DEFAULT 1")
             except Exception:
                 pass
             db.execute("CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id)")
@@ -613,6 +617,7 @@ def _hydrate_project(row: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             d[field.replace("_json", "")] = fallback
     d["auto_search"] = bool(d.get("auto_search", 1))
+    d["humanize_enabled"] = bool(d.get("humanize_enabled", 1))
     d["include_sample_as_source"] = bool(d.get("include_sample_as_source", 0))
     if d.get("use_sample_outline") is not None:
         d["use_sample_outline"] = bool(d["use_sample_outline"])
@@ -628,9 +633,9 @@ def create_project(data: dict[str, Any]) -> dict[str, Any]:
                 """
                 INSERT INTO projects (
                     id, user_id, title, doc_type, description, author_name, institution,
-                    citation_style, target_length, auto_search, status,
+                    citation_style, target_length, auto_search, humanize_enabled, status,
                     current_department, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created', 1, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created', 1, ?, ?)
                 """,
                 (
                     data["id"],
@@ -643,6 +648,7 @@ def create_project(data: dict[str, Any]) -> dict[str, Any]:
                     data.get("citation_style", "apa7"),
                     data.get("target_length", "medium"),
                     1 if data.get("auto_search", True) else 0,
+                    1 if data.get("humanize_enabled", True) else 0,
                     ts,
                     ts,
                 ),

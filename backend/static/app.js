@@ -1163,9 +1163,14 @@ function renderManuscript() {
     html += `<div class="ms-sec-block" id="sec_${escapeHtml(sec.section_key)}">
       <div class="ms-sec-header">
         <div class="ms-sec-title">${showSubHeading ? escapeHtml(`${sec.section_key}. ${sec.section_title}`) : ""}</div>
-        <button class="icon-act-btn" data-edit-sec="${escapeHtml(sec.section_key)}" style="font-family:'Be Vietnam Pro',sans-serif;">
-          ${isEditing ? "Đóng" : "✏️ Sửa đoạn này"}
-        </button>
+        <div style="display:flex;gap:6px;">
+          <button class="icon-act-btn" data-humanize-sec="${escapeHtml(sec.section_key)}" style="font-family:'Be Vietnam Pro',sans-serif;" title="Viết lại tự nhiên theo chuẩn blader/humanizer v4.0 (giữ nguyên trích dẫn)">
+            ✨ Khử văn AI
+          </button>
+          <button class="icon-act-btn" data-edit-sec="${escapeHtml(sec.section_key)}" style="font-family:'Be Vietnam Pro',sans-serif;">
+            ${isEditing ? "Đóng" : "✏️ Sửa đoạn này"}
+          </button>
+        </div>
       </div>
       ${
         isEditing
@@ -1192,6 +1197,36 @@ function renderManuscript() {
   }
 
   paper.innerHTML = html;
+
+  paper.querySelectorAll("button[data-humanize-sec]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const k = btn.getAttribute("data-humanize-sec");
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang khử văn AI...";
+      try {
+        await ensureProjectRestoredIfColdStart(p.id);
+        const res = await api(`/api/projects/${p.id}/section/humanize`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            section_key: k,
+            settings_override: getCachedSettings(),
+          }),
+        });
+        applyBundleUpdate(res, true);
+        const st = res.humanize_stats;
+        const msg = st
+          ? `✨ Đã khử văn phong AI mục ${k} (dấu hiệu AI: ${st.before.total_tells} → ${st.after.total_tells}) & cập nhật Word/PDF!`
+          : `✨ Đã khử văn phong AI cho mục ${k}!`;
+        toast(msg);
+      } catch (e) {
+        alert(e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "✨ Khử văn AI";
+      }
+    });
+  });
 
   paper.querySelectorAll("button[data-edit-sec]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1313,6 +1348,7 @@ function initEvents() {
       fd.append("institution", $("inpInstitution").value.trim());
       fd.append("description", $("inpDesc").value.trim());
       fd.append("auto_search", $("inpAutoSearch").checked ? "true" : "false");
+      fd.append("humanize_enabled", $("inpHumanize").checked ? "true" : "false");
       fd.append("defer_start", "true");
 
       const created = await api("/api/projects", { method: "POST", body: fd });

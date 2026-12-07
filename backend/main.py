@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from backend.agents.humanizer_agent import humanize_section_text
 from backend.agents.orchestrator import (
     execute_next_step,
     is_project_running,
@@ -136,6 +137,11 @@ class StepPayload(BaseModel):
 class SectionEditPayload(BaseModel):
     section_key: str
     content_md: str
+
+
+class SectionHumanizePayload(BaseModel):
+    section_key: str
+    settings_override: dict[str, Any] | None = None
 
 
 class SourceUpdatePayload(BaseModel):
@@ -381,6 +387,7 @@ async def api_create_project(
     citation_style: str = Form("vn_moet"),
     target_length: str = Form("medium"),
     auto_search: bool = Form(True),
+    humanize_enabled: bool = Form(True),
     explicit_sample_names: str = Form("[]"),
     defer_start: bool = Form(False),
     files: List[UploadFile] = File(default=[]),
@@ -402,6 +409,7 @@ async def api_create_project(
             "citation_style": citation_style,
             "target_length": target_length,
             "auto_search": auto_search,
+            "humanize_enabled": humanize_enabled,
         }
     )
 
@@ -613,6 +621,45 @@ def api_update_section_text(
         level="success",
     )
     return _build_bundle(project_id)
+
+
+@app.post("/api/projects/{project_id}/section/humanize")
+def api_humanize_section(
+    project_id: str,
+    payload: SectionHumanizePayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    proj = _assert_project_access(project_id, user)
+    sections = list_sections(project_id)
+    target = next((s for s in sections if s["section_key"] == payload.section_key), None)
+    if not target or not (target.get("content_md") or "").strip():
+        raise HTTPException(status_code=404, detail="Không tìm thấy nội dung mục cần khử văn AI.")
+
+    try:
+        merged = _merge_user_runtime_settings(user, payload.settings_override)
+        llm = LLMGateway(settings_override=merged)
+        rewritten, stats = humanize_section_text(
+            content_md=target["content_md"],
+            section_title=target["section_title"],
+            project_title=proj["title"],
+            llm=llm,
+        )
+        update_section_by_key(project_id, payload.section_key, content_md=rewritten)
+        compile_citations_and_export(project_id, log_activity=False)
+        before_n = stats["before"]["total_tells"]
+        after_n = stats["after"]["total_tells"]
+        add_log(
+            project_id,
+            4,
+            "Humanizer (Khử văn AI)",
+            f"Đã khử văn phong AI cho mục '{payload.section_key}' (dấu hiệu AI: {before_n} → {after_n}) và cập nhật lại Word & PDF.",
+            level="success",
+        )
+        bundle = _build_bundle(project_id)
+        bundle["humanize_stats"] = stats
+        return bundle
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/projects/{project_id}/rebuild-exports")
