@@ -32,6 +32,8 @@ class LLMConfigurationError(RuntimeError):
 
 def _strip_json_fences(raw: str) -> str:
     text = (raw or "").strip()
+    # Loại bỏ khối suy luận <think>...</think> từ các model reasoning (Qwen 3.8, DeepSeek-R1...)
+    text = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE).strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
@@ -49,6 +51,39 @@ def _strip_json_fences(raw: str) -> str:
         last = max(end_candidates)
         text = text[: last + 1]
     return text.strip()
+
+
+def _repair_truncated_json(raw: str) -> str:
+    """Attempts to balance unclosed brackets/braces if an LLM truncated JSON near the end."""
+    text = _strip_json_fences(raw)
+    if not text:
+        return "{}"
+    # Nếu bị cắt giữa chuỗi quote thì đóng quote
+    in_str = False
+    escaped = False
+    stack: list[str] = []
+    for ch in text:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_str:
+            escaped = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if not in_str:
+            if ch in "{[":
+                stack.append("}" if ch == "{" else "]")
+            elif ch in "}]" and stack and stack[-1] == ch:
+                stack.pop()
+    repaired = text
+    if in_str:
+        repaired += '"'
+    repaired = re.sub(r",\s*$", "", repaired)
+    if stack:
+        repaired += "".join(reversed(stack))
+    return repaired
 
 
 class LLMGateway:
@@ -260,11 +295,12 @@ class LLMGateway:
             if system_instruction:
                 messages.append({"role": "system", "content": system_instruction})
             messages.append({"role": "user", "content": prompt})
-            kwargs_oai: dict[str, Any] = {"model": model, "messages": messages}
+            kwargs_oai: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 4096}
             if not model.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
                 kwargs_oai["temperature"] = temperature
             resp = client.chat.completions.create(**kwargs_oai)
-            return (resp.choices[0].message.content or "").strip()
+            raw_out = (resp.choices[0].message.content or "").strip()
+            return re.sub(r"<think>[\s\S]*?</think>", "", raw_out, flags=re.IGNORECASE).strip()
 
         raise LLMConfigurationError(f"Nguồn AI không hợp lệ: {self.provider}")
 
@@ -328,25 +364,37 @@ class LLMGateway:
 
         if self.provider in OPENAI_COMPAT_PROVIDERS:
             client = self._get_openai_compat_client()
-            messages: list[dict[str, str]] = []
-            if system_instruction:
-                messages.append({"role": "system", "content": system_instruction})
-            messages.append({"role": "user", "content": schema_prompt})
-            kwargs_oai: dict[str, Any] = {"model": model, "messages": messages}
-            if not model.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
-                kwargs_oai["temperature"] = temperature
-            if self.provider in ("openai", "deepseek", "groq", "ollama") and not model.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
-                kwargs_oai["response_format"] = {"type": "json_object"}
-            try:
-                resp = client.chat.completions.create(**kwargs_oai)
-            except Exception as exc:
-                if "response_format" in kwargs_oai and ("json" in str(exc).lower() or "400" in str(exc)):
-                    kwargs_oai.pop("response_format", None)
+            last_err: Exception | None = None
+            for attempt in range(2):
+                extra_hint = (
+                    "\nLƯU Ý: Hãy viết nội dung các trường `notes` thật ngắn gọn (dưới 15 từ mỗi mục) để JSON hoàn chỉnh, không bị cắt ngang."
+                    if attempt == 1
+                    else ""
+                )
+                messages: list[dict[str, str]] = []
+                if system_instruction:
+                    messages.append({"role": "system", "content": system_instruction})
+                messages.append({"role": "user", "content": schema_prompt + extra_hint})
+                kwargs_oai: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 4096}
+                if not model.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
+                    kwargs_oai["temperature"] = temperature
+                if self.provider in ("openai", "deepseek", "groq", "ollama") and not model.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
+                    kwargs_oai["response_format"] = {"type": "json_object"}
+                try:
                     resp = client.chat.completions.create(**kwargs_oai)
-                else:
-                    raise
-            raw_json = _strip_json_fences(resp.choices[0].message.content or "{}")
-            return schema_model.model_validate_json(raw_json)
+                except Exception as exc:
+                    if "response_format" in kwargs_oai and ("json" in str(exc).lower() or "400" in str(exc)):
+                        kwargs_oai.pop("response_format", None)
+                        resp = client.chat.completions.create(**kwargs_oai)
+                    else:
+                        raise
+                raw_text = resp.choices[0].message.content or "{}"
+                for candidate_json in (_strip_json_fences(raw_text), _repair_truncated_json(raw_text)):
+                    try:
+                        return schema_model.model_validate_json(candidate_json)
+                    except Exception as val_err:
+                        last_err = val_err
+            raise last_err  # type: ignore[misc]
 
         raise LLMConfigurationError(f"Nguồn AI không hợp lệ: {self.provider}")
 
