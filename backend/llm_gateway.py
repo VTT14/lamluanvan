@@ -84,7 +84,7 @@ class LLMGateway:
         if self.provider == "groq":
             return (
                 self.settings.get("groq_deep_model") if is_deep else self.settings.get("groq_fast_model")
-            ) or ("llama-3.3-70b-versatile" if is_deep else "llama-3.1-8b-instant")
+            ) or ("openai/gpt-oss-120b" if is_deep else "openai/gpt-oss-20b")
         if self.provider == "openrouter":
             return (
                 self.settings.get("openrouter_deep_model") if is_deep else self.settings.get("openrouter_fast_model")

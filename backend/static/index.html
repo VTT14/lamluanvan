@@ -571,7 +571,7 @@
           <button type="button" class="provider-card" data-provider="groq">
             <div class="pc-head"><span class="pc-icon">⚡</span><span class="badge badge-green">Free nhanh</span></div>
             <div class="pc-name">Groq Cloud</div>
-            <div class="pc-desc">Llama 3.3 70B siêu tốc</div>
+            <div class="pc-desc">GPT-OSS 120B & Qwen 3.8</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="openrouter">
@@ -725,17 +725,19 @@
           <div class="form-grid-2">
             <div class="form-group">
               <label for="setGroqFast">Model Nhanh (Phòng 1–3)</label>
-              <input id="setGroqFast" type="text" list="groqModelPresets" value="llama-3.1-8b-instant" />
+              <input id="setGroqFast" type="text" list="groqModelPresets" value="openai/gpt-oss-20b" />
             </div>
             <div class="form-group">
               <label for="setGroqDeep">Model Viết sâu (Phòng 4–5)</label>
-              <input id="setGroqDeep" type="text" list="groqModelPresets" value="llama-3.3-70b-versatile" />
+              <input id="setGroqDeep" type="text" list="groqModelPresets" value="openai/gpt-oss-120b" />
             </div>
           </div>
           <datalist id="groqModelPresets">
-            <option value="llama-3.3-70b-versatile">Llama 3.3 70B đa năng</option>
-            <option value="llama-3.1-8b-instant">Llama 3.1 8B siêu tốc</option>
-            <option value="qwen/qwen3-32b">Qwen 3 32B tiếng Việt tốt</option>
+            <option value="openai/gpt-oss-120b">GPT-OSS 120B — Viết chuyên sâu hàng đầu (30 RPM)</option>
+            <option value="qwen/qwen3.8-27b">Qwen 3.8 27B — Tiếng Việt & học thuật rất mượt (30 RPM)</option>
+            <option value="openai/gpt-oss-20b">GPT-OSS 20B — Đọc lọc & lập đề cương nhanh (30 RPM)</option>
+            <option value="llama-3.3-70b-versatile">Llama 3.3 70B dự phòng</option>
+            <option value="llama-3.1-8b-instant">Llama 3.1 8B dự phòng</option>
           </datalist>
         </div>
 

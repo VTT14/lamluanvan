@@ -233,8 +233,8 @@ async function loadSettings() {
     $("setDeepSeekFast").value = s.deepseek_fast_model || "deepseek-chat";
     $("setDeepSeekDeep").value = s.deepseek_deep_model || "deepseek-chat";
     $("setGroqKey").value = s.groq_api_key || "";
-    $("setGroqFast").value = s.groq_fast_model || "llama-3.1-8b-instant";
-    $("setGroqDeep").value = s.groq_deep_model || "llama-3.3-70b-versatile";
+    $("setGroqFast").value = s.groq_fast_model || "openai/gpt-oss-20b";
+    $("setGroqDeep").value = s.groq_deep_model || "openai/gpt-oss-120b";
     $("setOpenRouterKey").value = s.openrouter_api_key || "";
     $("setOpenRouterFast").value = s.openrouter_fast_model || "deepseek/deepseek-chat-v3-0324:free";
     $("setOpenRouterDeep").value = s.openrouter_deep_model || "anthropic/claude-3.7-sonnet";
@@ -596,7 +596,7 @@ function _startExecTelemetry(project) {
     openai: s.openai_deep_model || "gpt-4o",
     claude: s.claude_deep_model || "claude-sonnet-4-5",
     deepseek: s.deepseek_deep_model || "deepseek-chat",
-    groq: s.groq_deep_model || "llama-3.3-70b-versatile",
+    groq: s.groq_deep_model || "openai/gpt-oss-120b",
     openrouter: s.openrouter_deep_model || "anthropic/claude-3.7-sonnet",
     ollama: s.ollama_model || "qwen2.5:14b",
     gemini: s.gemini_fast_model || "gemini-3.5-flash-lite",

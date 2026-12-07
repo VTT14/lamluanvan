@@ -118,8 +118,8 @@ class SettingsPayload(BaseModel):
     deepseek_fast_model: str = "deepseek-chat"
     deepseek_deep_model: str = "deepseek-chat"
     groq_api_key: str | None = None
-    groq_fast_model: str = "llama-3.1-8b-instant"
-    groq_deep_model: str = "llama-3.3-70b-versatile"
+    groq_fast_model: str = "openai/gpt-oss-20b"
+    groq_deep_model: str = "openai/gpt-oss-120b"
     openrouter_api_key: str | None = None
     openrouter_fast_model: str = "deepseek/deepseek-chat-v3-0324:free"
     openrouter_deep_model: str = "anthropic/claude-3.7-sonnet"
