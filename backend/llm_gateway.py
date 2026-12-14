@@ -13,7 +13,7 @@ from google import genai
 from openai import OpenAI
 from pydantic import BaseModel
 
-from backend.database import get_settings
+from backend.database import IS_SERVERLESS, get_settings
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -28,6 +28,153 @@ OPENAI_COMPAT_PROVIDERS = {
 
 class LLMConfigurationError(RuntimeError):
     """Raised when API credentials or provider settings are missing or invalid."""
+
+
+PROVIDER_CATALOG: list[tuple[str, str, str, str]] = [
+    ("gemini", "gemini_api_key", "Google Gemini Paid", "✨"),
+    ("openai", "openai_api_key", "OpenAI GPT Paid", "🤖"),
+    ("claude", "claude_api_key", "Anthropic Claude Paid", "🧠"),
+    ("openrouter", "openrouter_api_key", "Tài khoản AI Đa Hãng (OAuth)", "🌐"),
+    ("deepseek", "deepseek_api_key", "DeepSeek Paid", "🐋"),
+    ("groq", "groq_api_key", "Groq Cloud Dev", "⚡"),
+]
+
+
+def list_connected_providers(settings: dict[str, Any]) -> list[dict[str, Any]]:
+    """Returns every paid AI provider or custom subscription profile connected to this user's account."""
+    s = settings or {}
+    active_prov = str(s.get("provider") or "gemini").strip().lower()
+    active_cus_id = str(s.get("active_custom_id") or "").strip()
+    connected: list[dict[str, Any]] = []
+
+    for pid, key_field, label, icon in PROVIDER_CATALOG:
+        key_val = str(s.get(key_field) or "").strip()
+        if key_val:
+            oauth_lbl = str(s.get("connected_oauth_label") or "").strip() if pid == "openrouter" else ""
+            disp = f"{label} ({oauth_lbl})" if oauth_lbl else label
+            connected.append(
+                {
+                    "provider": pid,
+                    "custom_id": "",
+                    "label": disp,
+                    "icon": icon,
+                    "is_active": active_prov == pid,
+                }
+            )
+
+    raw_custom = s.get("custom_providers_json") or "[]"
+    try:
+        profiles = json.loads(raw_custom) if isinstance(raw_custom, str) else list(raw_custom)
+    except Exception:
+        profiles = []
+    for prof in profiles:
+        if not isinstance(prof, dict):
+            continue
+        c_key = str(prof.get("api_key") or "").strip()
+        c_url = str(prof.get("base_url") or "").strip()
+        if c_key or ("localhost" in c_url or "127.0.0.1" in c_url):
+            cid = str(prof.get("id") or "")
+            connected.append(
+                {
+                    "provider": "custom",
+                    "custom_id": cid,
+                    "label": str(prof.get("name") or "Gói AI Cá nhân"),
+                    "icon": "➕",
+                    "is_active": active_prov == "custom" and (cid == active_cus_id or not active_cus_id),
+                }
+            )
+
+    ollama_url = str(s.get("ollama_base_url") or "").strip()
+    if active_prov == "ollama" and ollama_url and (not IS_SERVERLESS or ("localhost" not in ollama_url and "127.0.0.1" not in ollama_url)):
+        connected.append(
+            {
+                "provider": "ollama",
+                "custom_id": "",
+                "label": "Ollama GPU Server",
+                "icon": "💻",
+                "is_active": True,
+            }
+        )
+
+    return connected
+
+
+def has_personal_ai_connection(settings: dict[str, Any]) -> bool:
+    """Checks if the user's currently selected AI package has a personal credential configured."""
+    s = settings or {}
+    prov = str(s.get("provider") or "gemini").strip().lower()
+    if prov == "ollama":
+        ollama_url = str(s.get("ollama_base_url") or "").strip()
+        if IS_SERVERLESS and ("localhost" in ollama_url or "127.0.0.1" in ollama_url):
+            return False
+        return bool(ollama_url)
+    if prov == "custom":
+        raw_custom = s.get("custom_providers_json") or "[]"
+        try:
+            profiles = json.loads(raw_custom) if isinstance(raw_custom, str) else list(raw_custom)
+        except Exception:
+            profiles = []
+        active_id = str(s.get("active_custom_id") or "").strip()
+        target = next((p for p in profiles if isinstance(p, dict) and str(p.get("id")) == active_id), None)
+        if target is None and profiles and isinstance(profiles[0], dict):
+            target = profiles[0]
+        if not target:
+            return False
+        c_key = str(target.get("api_key") or "").strip()
+        c_url = str(target.get("base_url") or "").strip()
+        return bool(c_key or ("localhost" in c_url or "127.0.0.1" in c_url))
+
+    key_map = {
+        "gemini": "gemini_api_key",
+        "openai": "openai_api_key",
+        "claude": "claude_api_key",
+        "deepseek": "deepseek_api_key",
+        "groq": "groq_api_key",
+        "openrouter": "openrouter_api_key",
+    }
+    kf = key_map.get(prov)
+    return bool(kf and str(s.get(kf) or "").strip())
+
+
+def exchange_openrouter_oauth_code(
+    code: str,
+    code_verifier: str,
+    code_challenge_method: str = "S256",
+) -> dict[str, Any]:
+    """Exchanges an OpenRouter OAuth PKCE authorization code for the user's personal API key and inspects their paid tier."""
+    if not code.strip() or not code_verifier.strip():
+        raise LLMConfigurationError("Thiếu mã xác thực OAuth (code / code_verifier).")
+    with httpx.Client(timeout=15.0) as client:
+        resp = client.post(
+            "https://openrouter.ai/api/v1/auth/keys",
+            json={
+                "code": code.strip(),
+                "code_verifier": code_verifier.strip(),
+                "code_challenge_method": code_challenge_method or "S256",
+            },
+        )
+        if resp.status_code >= 400:
+            raise LLMConfigurationError(
+                f"Không thể hoàn tất đăng nhập OAuth OpenRouter (HTTP {resp.status_code}): {resp.text[:200]}"
+            )
+        payload = resp.json()
+        api_key = str(payload.get("key") or "").strip()
+        if not api_key:
+            raise LLMConfigurationError("Máy chủ OAuth không trả về khóa kết nối hợp lệ.")
+
+    gw = LLMGateway(
+        settings_override={
+            "provider": "openrouter",
+            "openrouter_api_key": api_key,
+            "pro_unlimited_mode": "true",
+            "max_output_tokens": "0",
+        }
+    )
+    tier_info = gw.inspect_paid_tier()
+    return {
+        "api_key": api_key,
+        "tier_info": tier_info,
+    }
 
 
 def _strip_json_fences(raw: str) -> str:
@@ -99,10 +246,11 @@ class LLMGateway:
 
         self.is_pro_unlimited = str(self.settings.get("pro_unlimited_mode", "true")).lower() in ("true", "1", "yes")
         self.allow_fallback = str(self.settings.get("allow_model_fallback", "false")).lower() in ("true", "1", "yes")
+        raw_max_tok = self.settings.get("max_output_tokens")
         try:
-            self.max_output_tokens = int(self.settings.get("max_output_tokens") or 16384)
+            self.max_output_tokens = int(raw_max_tok) if raw_max_tok not in (None, "") else 0
         except Exception:
-            self.max_output_tokens = 16384
+            self.max_output_tokens = 0
 
     def _resolve_active_custom_profile(self) -> dict[str, Any]:
         raw_list = self.settings.get("custom_providers_json") or "[]"
@@ -382,7 +530,7 @@ class LLMGateway:
         temperature: float = 0.3,
     ) -> str:
         api_key, msg_url = self._get_claude_key_and_url()
-        claude_max = self.max_output_tokens if self.max_output_tokens > 0 else 16384
+        claude_max = self.max_output_tokens if self.max_output_tokens > 0 else 32000
         body: dict[str, Any] = {
             "model": model,
             "max_tokens": min(max(claude_max, 2048), 32000),
@@ -402,6 +550,17 @@ class LLMGateway:
                 },
                 json=body,
             )
+            if resp.status_code == 400 and "max_tokens" in resp.text.lower() and body["max_tokens"] > 8192:
+                body["max_tokens"] = 8192
+                resp = client.post(
+                    msg_url,
+                    headers={
+                        "x-api-key": api_key,
+                        "anthropic-version": "2023-06-01",
+                        "content-type": "application/json",
+                    },
+                    json=body,
+                )
             if resp.status_code >= 400:
                 try:
                     err_detail = resp.json().get("error", {}).get("message") or resp.text
@@ -631,9 +790,68 @@ class LLMGateway:
             models = []
             for it in items or []:
                 mid = str(it.get("id") or it.get("name") or "").strip()
-                if mid and not any(tok in mid.lower() for tok in excluded_tokens):
-                    models.append(mid)
+                if not mid or any(tok in mid.lower() for tok in excluded_tokens):
+                    continue
+                if self.is_pro_unlimited and mid.lower().endswith(":free"):
+                    continue
+                models.append(mid)
             return sorted(set(models))
+
+    def inspect_paid_tier(self) -> dict[str, Any]:
+        """Checks the user's connected AI account billing/credit tier where supported by the provider."""
+        if self.provider == "openrouter" and self.custom_profile is None:
+            api_key, _, _ = self._get_openai_compat_creds()
+            with httpx.Client(timeout=10.0) as client:
+                r = client.get(
+                    "https://openrouter.ai/api/v1/key",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                )
+                if r.status_code == 200:
+                    data = r.json().get("data") or {}
+                    is_free = bool(data.get("is_free_tier", False))
+                    limit_rem = data.get("limit_remaining")
+                    usage = data.get("usage")
+                    label = str(data.get("label") or "").strip()
+                    if is_free:
+                        summary = "⚠️ Tài khoản chưa nạp Credit (Free Tier — bị giới hạn request). Hãy nạp Credit tại openrouter.ai/credits để mở khóa không giới hạn token."
+                    else:
+                        bal_txt = f"Còn lại: ${limit_rem:.2f}" if isinstance(limit_rem, (int, float)) else "Không giới hạn trần khóa (Paid Credits)"
+                        used_txt = f" • Đã dùng: ${usage:.2f}" if isinstance(usage, (int, float)) else ""
+                        summary = f"✓ Tài khoản Đã Thanh Toán (Paid Tier — {bal_txt}{used_txt})"
+                    return {
+                        "tier": "free_warning" if is_free else "paid",
+                        "is_paid": not is_free,
+                        "label": label,
+                        "usage_usd": usage,
+                        "limit_remaining_usd": limit_rem,
+                        "summary": summary,
+                    }
+
+        if self.provider == "deepseek" and self.custom_profile is None:
+            api_key, _, _ = self._get_openai_compat_creds()
+            with httpx.Client(timeout=10.0) as client:
+                r = client.get(
+                    "https://api.deepseek.com/user/balance",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                )
+                if r.status_code == 200:
+                    bdata = r.json()
+                    avail = bool(bdata.get("is_available", False))
+                    infos = bdata.get("balance_infos") or []
+                    bal_str = ", ".join(f"{i.get('total_balance')} {i.get('currency')}" for i in infos if isinstance(i, dict))
+                    return {
+                        "tier": "paid" if avail else "free_warning",
+                        "is_paid": avail,
+                        "label": bal_str,
+                        "summary": f"✓ Ví DeepSeek Paid ({bal_str})" if avail else "⚠️ Số dư ví DeepSeek đã hết — vui lòng nạp thêm để chạy không giới hạn.",
+                    }
+
+        return {
+            "tier": "paid",
+            "is_paid": True,
+            "label": "",
+            "summary": "✓ Khóa cá nhân hoạt động trực tiếp trên hạn mức gói AI của bạn (Không áp trần token).",
+        }
 
     def test_connection(self) -> dict[str, Any]:
         model = self._resolve_model("fast")
@@ -643,6 +861,7 @@ class LLMGateway:
             tier="fast",
             temperature=0.0,
         )
+        tier_info = self.inspect_paid_tier()
         display_provider = (
             f"custom ({self.custom_profile.get('name', self.provider)})"
             if self.custom_profile is not None
@@ -653,4 +872,5 @@ class LLMGateway:
             "provider": display_provider,
             "model": model,
             "reply": reply[:80],
+            "tier_info": tier_info,
         }

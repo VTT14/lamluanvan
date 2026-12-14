@@ -58,8 +58,8 @@ def write_single_section(
         for ck, src in sources.items()
     )
 
-    direct_cards = [c for c in all_cards if c["section_key"] == sec_key]
-    if len(direct_cards) < 2 and ch_prefix:
+    direct_cards = [c for c in all_cards if c["section_key"] == sec_key][:35]
+    if len(direct_cards) < 3 and ch_prefix:
         ch_num_digits = re.findall(r"\d+", ch_prefix)
         prefix_match = f"{ch_num_digits[0]}." if ch_num_digits else ch_prefix
         sibling_cards = [
@@ -67,14 +67,14 @@ def write_single_section(
             for c in all_cards
             if c["section_key"] != sec_key and c["section_key"].startswith(prefix_match)
         ]
-        direct_cards = (direct_cards + sibling_cards[:4])[:8]
+        direct_cards = (direct_cards + sibling_cards[:8])[:14]
 
     is_intro_or_concl = any(
         kw in f"{ch_prefix} {sec_title}".upper()
         for kw in ("MỞ ĐẦU", "GIỚI THIỆU", "KẾT LUẬN", "KIẾN NGHỊ")
     )
-    if is_intro_or_concl and len(direct_cards) < 4:
-        direct_cards = (direct_cards + all_cards[:8])[:10]
+    if is_intro_or_concl and len(direct_cards) < 6:
+        direct_cards = (direct_cards + all_cards[:12])[:16]
 
     if direct_cards:
         evidence_block = "\n".join(
@@ -93,6 +93,12 @@ def write_single_section(
         f"Đang viết mục ({sec_index_1based}/{len(sections)}): {sec_key} - {sec_title}...",
     )
     update_section_by_key(project_id, sec_key, status="writing")
+
+    depth_guidance = (
+        "5. YÊU CẦU ĐỘ SÂU GÓI PRO: Đây là bài nghiên cứu quy mô lớn — tuyệt đối không viết tóm tắt sơ sài hay cắt ngắn giữa chừng; hãy triển khai đầy đủ luận điểm lý thuyết, phân tích số liệu thực chứng, so sánh đa chiều và đạt tối thiểu hoặc vượt độ dài mục tiêu."
+        if (int(sec.get("word_target") or 0) >= 650 or project.get("target_length") in ("long", "unlimited"))
+        else ""
+    )
 
     prompt = f"""
 ĐỀ TÀI BÁO CÁO / LUẬN VĂN: "{project['title']}"
@@ -117,6 +123,7 @@ QUY TẮC BẮT BUỘC KHI VIẾT:
 2. Văn phong học thuật tiếng Việt chuẩn mực, khách quan, lập luận sắc bén, chia đoạn hợp lý, chuyển đoạn tự nhiên.
 3. KHI TRÍCH DẪN NGUỒN: BẮT BUỘC đặt mã định danh chính xác dạng `[SRC-01]` hoặc `[SRC-01, SRC-02]` ngay cuối mệnh đề/câu sử dụng thông tin đó (trước dấu chấm câu).
 4. TUYỆT ĐỐI KHÔNG tự bịa tên tác giả, năm xuất bản hay mã `[SRC-xx]` nằm ngoài danh sách hợp lệ ở trên.
+{depth_guidance}
 {HUMANIZER_WRITING_RULES if project.get('humanize_enabled', True) else ''}
 """
     draft = llm.generate_text(
@@ -174,7 +181,7 @@ def run_writer_department(project_id: str, llm: LLMGateway) -> list[dict[str, An
             previous_summary=previous_summary,
             llm=llm,
         )
-        previous_summary = cleaned[-380:] if len(cleaned) > 380 else cleaned
+        previous_summary = cleaned[-1200:] if len(cleaned) > 1200 else cleaned
 
     updated_sections = list_sections(project_id)
     total_words = sum(s["word_count"] for s in updated_sections)

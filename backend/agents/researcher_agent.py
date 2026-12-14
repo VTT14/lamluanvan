@@ -200,11 +200,15 @@ def run_research_department(project_id: str, llm: LLMGateway) -> list[dict[str, 
         for sec in ch.get("sections") or []:
             outline_titles.append(f"  - {sec.get('number', '')} {sec.get('title', '')}")
 
+    is_pro = str((getattr(llm, "settings", None) or {}).get("pro_unlimited_mode", "true")).lower() in ("true", "1", "yes")
+    max_queries = 3 if is_pro else 2
+    max_papers = 12 if is_pro else 8
+
     q_res = llm.generate_structured(
         prompt=(
             f"Đề tài: {project['title']}\n"
             f"Mô tả: {project['description']}\n"
-            f"Đề cương:\n" + "\n".join(outline_titles[:25]) + "\n\n"
+            f"Đề cương:\n" + "\n".join(outline_titles[:80]) + "\n\n"
             "Hãy sinh 3 cụm từ khóa tìm kiếm bài báo khoa học sát nhất với các khía cạnh trong đề cương (ưu tiên từ khóa tiếng Anh chuẩn quốc tế để tra cứu OpenAlex/arXiv)."
         ),
         schema_model=SearchQueriesSchema,
@@ -215,11 +219,11 @@ def run_research_department(project_id: str, llm: LLMGateway) -> list[dict[str, 
     existing_titles = {s["title"].strip().lower() for s in sources if s.get("title")}
     added_count = 0
 
-    for query in (q_res.queries or [])[:2]:
+    for query in (q_res.queries or [])[:max_queries]:
         add_log(project_id, 2, "Phòng Thu thập Tài liệu", f"Đang tra cứu học thuật với từ khóa: '{query}'...")
-        candidates = _search_openalex(query, per_page=4)
+        candidates = _search_openalex(query, per_page=5 if is_pro else 4)
         if len(candidates) < 2:
-            candidates.extend(_search_arxiv(query, max_results=2))
+            candidates.extend(_search_arxiv(query, max_results=3 if is_pro else 2))
 
         for paper in candidates:
             norm_t = paper["title"].strip().lower()
@@ -234,9 +238,9 @@ def run_research_department(project_id: str, llm: LLMGateway) -> list[dict[str, 
                 "Phòng Thu thập Tài liệu",
                 f"Đã thu thập [{saved['cite_key']}]: {saved['title'][:85]} ({saved['year'] or 'n.d.'})",
             )
-            if added_count >= 8:
+            if added_count >= max_papers:
                 break
-        if added_count >= 8:
+        if added_count >= max_papers:
             break
 
     total_refs = len([s for s in list_sources(project_id, include_pages=False) if s.get("include_in_references")])

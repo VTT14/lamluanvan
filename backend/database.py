@@ -311,8 +311,10 @@ def init_db() -> None:
 DEFAULT_SETTINGS: dict[str, Any] = {
     "provider": "gemini",
     "pro_unlimited_mode": "true",
-    "max_output_tokens": "16384",
+    "max_output_tokens": "0",
     "allow_model_fallback": "false",
+    "connected_oauth_label": "",
+    "account_tier_status": "",
     "gemini_api_key": "",
     "gemini_fast_model": "gemini-4-hydrogen",
     "gemini_deep_model": "gemini-4-carbon",

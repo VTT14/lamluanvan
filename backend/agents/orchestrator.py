@@ -5,7 +5,7 @@ from __future__ import annotations
 import traceback
 from typing import Any
 
-from backend.agents.analyst_agent import extract_evidence_for_source
+from backend.agents.analyst_agent import build_source_batches, extract_evidence_single_batch
 from backend.agents.pm_agent import find_sample_candidate, generate_project_outline
 from backend.agents.qa_formatter import compile_citations_and_export
 from backend.agents.researcher_agent import run_research_department
@@ -179,11 +179,13 @@ def execute_next_step(
             )
             return {"needs_more_steps": True, "paused_for_user": False}
 
-        # Chặng 3: Đọc sâu từng tài liệu một (1 tài liệu / request)
+        # Chặng 3: Đọc sâu toàn văn 100% số trang của từng tài liệu (1 cụm trang / request -> không giới hạn độ dài PDF & không bao giờ dính timeout Vercel)
         if status == "extracting_evidence":
             dept = 3
             sources = [s for s in list_sources(project_id, include_pages=True) if s.get("include_in_references", True)]
-            done_keys = list((project.get("qa_report") or {}).get("extracted_cite_keys") or [])
+            qa_rep = dict(project.get("qa_report") or {})
+            done_keys = list(qa_rep.get("extracted_cite_keys") or [])
+            batch_cursors: dict[str, int] = dict(qa_rep.get("extract_batch_cursors") or {})
             remaining = [s for s in sources if s["cite_key"] not in done_keys]
 
             if not remaining:
@@ -192,26 +194,65 @@ def execute_next_step(
                     project_id,
                     3,
                     "Phòng Đọc hiểu & Phân tích",
-                    f"Hoàn tất phân tích chuyên sâu! Đã trích xuất tổng cộng {len(cards)} thẻ bằng chứng.",
+                    f"Hoàn tất phân tích chuyên sâu toàn văn! Đã trích xuất tổng cộng {len(cards)} thẻ bằng chứng.",
                     level="success",
                 )
                 update_project(project_id, status="writing", current_department=4)
                 return {"needs_more_steps": True, "paused_for_user": False}
 
-            if not done_keys:
+            if not done_keys and not batch_cursors:
+                total_pages_all = sum(len(s.get("pages") or []) for s in sources)
                 add_log(
                     project_id,
                     3,
                     "Phòng Đọc hiểu & Phân tích",
-                    f"Bắt đầu đọc sâu {len(sources)} tài liệu để bóc tách luận điểm & số liệu...",
+                    f"Bắt đầu đọc sâu toàn văn {len(sources)} tài liệu ({total_pages_all} trang/phần, không giới hạn trang) để bóc tách luận điểm & số liệu...",
                 )
 
             next_src = remaining[0]
-            sections = list_sections(project_id)
-            extract_evidence_for_source(project, next_src, sections, llm)
-            done_keys.append(next_src["cite_key"])
+            ck = next_src["cite_key"]
+            is_pro = str((getattr(llm, "settings", None) or {}).get("pro_unlimited_mode", "true")).lower() in ("true", "1", "yes")
+            batches = build_source_batches(next_src, batch_char_limit=28000 if is_pro else 12000)
 
-            if len(remaining) == 1:
+            if not batches:
+                done_keys.append(ck)
+                batch_cursors.pop(ck, None)
+            else:
+                cur_b = int(batch_cursors.get(ck, 0))
+                if cur_b >= len(batches):
+                    cur_b = len(batches) - 1
+                sections = list_sections(project_id)
+                extract_evidence_single_batch(
+                    project=project,
+                    src=next_src,
+                    sections=sections,
+                    batch_idx_1based=cur_b + 1,
+                    total_batches=len(batches),
+                    batch_text=batches[cur_b],
+                    llm=llm,
+                )
+                if cur_b + 1 >= len(batches):
+                    done_keys.append(ck)
+                    batch_cursors.pop(ck, None)
+                    src_cards = [c for c in list_evidence_cards(project_id) if c["cite_key"] == ck]
+                    add_log(
+                        project_id,
+                        3,
+                        "Phòng Đọc hiểu & Phân tích",
+                        f"Đã đọc trọn vẹn 100% [{ck}] ({next_src['title'][:65]}, {len(next_src.get('pages') or [])} trang) → {len(src_cards)} thẻ bằng chứng.",
+                    )
+                else:
+                    batch_cursors[ck] = cur_b + 1
+                    add_log(
+                        project_id,
+                        3,
+                        "Phòng Đọc hiểu & Phân tích",
+                        f"Đang đọc sâu [{ck}] — hoàn thành phần {cur_b + 1}/{len(batches)}...",
+                    )
+
+            still_remaining = [s for s in sources if s["cite_key"] not in done_keys]
+            next_qa_rep = {"extracted_cite_keys": done_keys, "extract_batch_cursors": batch_cursors}
+            if not still_remaining:
                 cards = list_evidence_cards(project_id)
                 add_log(
                     project_id,
@@ -224,10 +265,10 @@ def execute_next_step(
                     project_id,
                     status="writing",
                     current_department=4,
-                    qa_report={"extracted_cite_keys": done_keys},
+                    qa_report=next_qa_rep,
                 )
             else:
-                update_project(project_id, qa_report={"extracted_cite_keys": done_keys})
+                update_project(project_id, qa_report=next_qa_rep)
             return {"needs_more_steps": True, "paused_for_user": False}
 
         # Chặng 4: Biên tập viết từng mục một (1 mục / request -> không bao giờ dính timeout Vercel)
@@ -253,7 +294,7 @@ def execute_next_step(
             prev_summary = ""
             if target_idx > 0:
                 prev_md = sections[target_idx - 1].get("content_md") or ""
-                prev_summary = prev_md[-380:] if len(prev_md) > 380 else prev_md
+                prev_summary = prev_md[-1200:] if len(prev_md) > 1200 else prev_md
 
             all_cards = list_evidence_cards(project_id)
             sources_map = {

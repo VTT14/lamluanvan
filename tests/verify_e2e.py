@@ -193,12 +193,38 @@ def run_verification() -> None:
             assert client.post("/api/auth/login", json={"email": member_email, "password": "wrong"}).status_code == 401
             print("[OK] Đăng ký, đăng nhập & cấp quyền tách biệt (Admin / User) hoạt động chuẩn.")
 
-            # 3. Kiểm tra phân quyền Admin & cô lập API Key từng User
+            # 3. Kiểm tra phân quyền Admin, cô lập API Key từng User & Kho đa gói AI trả phí theo tài khoản
             assert client.get("/api/admin/overview", headers=mem_hdr).status_code == 403
+            adm_init_s = client.get("/api/settings", headers=adm_hdr).json()
+            assert adm_init_s["has_env_gemini_key"] is False, "System env fallback must be disabled for ALL users!"
+            assert adm_init_s["max_output_tokens"] == "0", "Default max_output_tokens must be 0 (unlimited native ceiling)!"
+
             client.post("/api/settings", headers=adm_hdr, json={"provider": "gemini", "gemini_api_key": "KEY_ADMIN_ONLY"})
             mem_settings = client.get("/api/settings", headers=mem_hdr).json()
             assert mem_settings["gemini_api_key"] == "", "User must NOT see Admin's API key!"
-            print("[OK] User bị chặn vào trang Admin (403) và API Key được cô lập hoàn toàn theo từng tài khoản.")
+            assert mem_settings["has_personal_key"] is False
+
+            # User kết nối 2 gói AI trả phí vào tài khoản riêng của mình và chuyển qua lại 1-chạm
+            r_save_multi = client.post(
+                "/api/settings",
+                headers=mem_hdr,
+                json={
+                    "provider": "gemini",
+                    "gemini_api_key": "USER_PAID_GEMINI_PRO_KEY",
+                    "openai_api_key": "USER_PAID_OPENAI_GPT_KEY",
+                    "max_output_tokens": "0",
+                },
+            )
+            assert r_save_multi.status_code == 200
+            assert r_save_multi.json()["has_personal_key"] is True
+            assert len(r_save_multi.json()["connected_providers"]) == 2
+
+            # Chuyển nhanh sang gói OpenAI đã thanh toán của tài khoản đó -> OK; chuyển sang Claude chưa gắn -> 400
+            r_sw_ok = client.post("/api/settings/switch-provider", headers=mem_hdr, json={"provider": "openai"})
+            assert r_sw_ok.status_code == 200 and r_sw_ok.json()["settings"]["provider"] == "openai"
+            r_sw_fail = client.post("/api/settings/switch-provider", headers=mem_hdr, json={"provider": "claude"})
+            assert r_sw_fail.status_code == 400
+            print("[OK] Cô lập khóa 100%, tắt fallback server, mở trần Token (0) & chuyển nhanh đa gói AI trả phí theo tài khoản hoạt động chuẩn.")
 
             # 4. Tạo dự án thuộc về User + kiểm tra luồng 5 phòng ban & phân quyền cô lập
             r_create = client.post(

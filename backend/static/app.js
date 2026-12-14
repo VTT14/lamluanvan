@@ -31,7 +31,13 @@ const state = {
   projectSearch: "",
   customProfiles: [],
   activeCustomId: "",
+  hasPersonalKey: false,
+  connectedProviders: [],
+  accountTierStatus: "",
 };
+
+const LS_PKCE_VERIFIER_KEY = "scholarstudio_pkce_verifier_v1";
+const SS_PENDING_OAUTH_CODE = "scholarstudio_pending_oauth_code_v1";
 
 function _userNs() {
   return state.user?.id || "anon";
@@ -208,6 +214,198 @@ async function ensureProjectRestoredIfColdStart(projectId) {
   }
 }
 
+/* ==================== 1-CLICK OAUTH PKCE & MULTI-SUBSCRIPTION VAULT ==================== */
+function _base64UrlEncodeBytes(bytes) {
+  let str = "";
+  for (let i = 0; i < bytes.length; i++) {
+    str += String.fromCharCode(bytes[i]);
+  }
+  return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function startOpenRouterOAuthLogin() {
+  try {
+    const rand = new Uint8Array(48);
+    window.crypto.getRandomValues(rand);
+    const verifier = _base64UrlEncodeBytes(rand);
+    const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+    const challenge = _base64UrlEncodeBytes(new Uint8Array(digest));
+
+    localStorage.setItem(LS_PKCE_VERIFIER_KEY, verifier);
+    const callbackUrl = `${window.location.origin}${window.location.pathname}`;
+    const authUrl =
+      `https://openrouter.ai/auth?callback_url=${encodeURIComponent(callbackUrl)}` +
+      `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256`;
+    window.location.href = authUrl;
+  } catch (err) {
+    alert(`Không thể khởi tạo đăng nhập OAuth: ${err.message}`);
+  }
+}
+
+async function completePendingOAuthCallbackIfPresent() {
+  const params = new URLSearchParams(window.location.search);
+  const urlCode = params.get("code");
+  if (urlCode) {
+    sessionStorage.setItem(SS_PENDING_OAUTH_CODE, urlCode);
+    window.history.replaceState({}, document.title, window.location.pathname);
+  }
+  if (!state.token || !state.user) return;
+
+  const pendingCode = sessionStorage.getItem(SS_PENDING_OAUTH_CODE);
+  const verifier = localStorage.getItem(LS_PKCE_VERIFIER_KEY);
+  if (!pendingCode || !verifier) return;
+
+  sessionStorage.removeItem(SS_PENDING_OAUTH_CODE);
+  localStorage.removeItem(LS_PKCE_VERIFIER_KEY);
+
+  try {
+    toast("🔐 Đang xác thực tài khoản AI của bạn qua OAuth...");
+    const res = await api("/api/settings/oauth/openrouter/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: pendingCode,
+        code_verifier: verifier,
+        code_challenge_method: "S256",
+      }),
+    });
+    if (res.settings) {
+      setCachedSettings(res.settings);
+    }
+    await loadSettings();
+    if (res.tier_info?.is_paid === false) {
+      toast("⚠️ Đã kết nối OAuth nhưng tài khoản chưa nạp Credit (Free Tier). Vui lòng nạp Credit để không bị giới hạn token!");
+    } else {
+      toast("🎉 Đã đăng nhập & kích hoạt Gói AI Trả phí thành công (Mở khóa 200+ Model Gemini / GPT / Claude)!");
+    }
+  } catch (err) {
+    toast(`⚠️ Không thể hoàn tất kết nối OAuth: ${err.message}`);
+  }
+}
+
+function hasConfiguredCurrentProviderKey() {
+  if (state.hasPersonalKey) return true;
+  const s = getCachedSettings();
+  const p = (s.provider || $("setProvider")?.value || "gemini").toLowerCase();
+  if (p === "ollama") return !state.isServerless && Boolean((s.ollama_base_url || "").trim());
+  if (p === "custom") {
+    try {
+      const list = JSON.parse(s.custom_providers_json || "[]");
+      const cur = list.find((x) => x.id === s.active_custom_id) || list[0];
+      return Boolean(cur && (cur.api_key || "").trim());
+    } catch {
+      return false;
+    }
+  }
+  const keyMap = {
+    gemini: "gemini_api_key",
+    openai: "openai_api_key",
+    claude: "claude_api_key",
+    deepseek: "deepseek_api_key",
+    groq: "groq_api_key",
+    openrouter: "openrouter_api_key",
+  };
+  return Boolean(keyMap[p] && (s[keyMap[p]] || "").trim());
+}
+
+function renderAiAccountVaultBanner() {
+  const box = $("aiAccountVaultBanner");
+  if (!box) return;
+
+  const connected = state.connectedProviders || [];
+  const hasActive = hasConfiguredCurrentProviderKey();
+
+  if (!connected.length || !hasActive) {
+    box.className = "ai-vault-banner missing";
+    box.innerHTML = `
+      <div style="flex:1;min-width:260px;">
+        <div class="ai-vault-title">🔒 Bắt buộc: Kết nối Gói AI Trả Phí Cá Nhân Của Bạn (Không giới hạn Token)</div>
+        <div class="ai-vault-sub">
+          Hệ thống không dùng chung gói Free để đảm bảo 100% tốc độ & không giới hạn Token. Hãy <strong>Đăng nhập OAuth 1-Chạm</strong> bằng tài khoản của bạn (dùng mọi model Gemini, GPT, Claude, DeepSeek trên 1 ví trả phí) hoặc gắn khóa <strong>Google AI Paid / OpenAI / Claude</strong> lưu theo tài khoản <strong>${escapeHtml(state.user?.email || "")}</strong>.
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0;">
+        <button id="btnBannerOAuth" type="button" class="btn btn-primary">🔐 Đăng nhập Tài khoản AI (OAuth 1-Chạm)</button>
+        <button id="btnBannerOpenSettings" type="button" class="btn btn-outline">⚡ Gắn Gói Google AI / GPT / Claude</button>
+      </div>
+    `;
+    $("btnBannerOAuth")?.addEventListener("click", startOpenRouterOAuthLogin);
+    $("btnBannerOpenSettings")?.addEventListener("click", () => {
+      loadSettings();
+      $("testResultBox").classList.add("hidden");
+      $("modalSettings").classList.remove("hidden");
+    });
+    return;
+  }
+
+  const tierWarn =
+    state.accountTierStatus === "free_warning"
+      ? `<span class="badge badge-amber" style="margin-left:6px;">⚠️ Đang ở Free Tier — Hãy nạp Credit trên tài khoản AI để mở không giới hạn</span>`
+      : `<span class="badge badge-green" style="margin-left:6px;">♾️ Mở 100% Trần Token & Đọc Toàn Văn PDF</span>`;
+
+  const pillsHtml = connected
+    .map((item) => {
+      const activeCls = item.is_active ? "active" : "";
+      const checkMark = item.is_active ? " ✓ Đang dùng" : "";
+      return `
+        <button
+          type="button"
+          class="paid-plan-pill ${activeCls}"
+          data-switch-prov="${escapeHtml(item.provider)}"
+          data-switch-cus="${escapeHtml(item.custom_id || "")}"
+          title="Chuyển sang dùng gói AI này"
+        >
+          <span>${escapeHtml(item.icon)}</span>
+          <span>${escapeHtml(item.label)}${checkMark}</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  box.className = "ai-vault-banner connected";
+  box.innerHTML = `
+    <div style="flex:1;min-width:260px;">
+      <div class="ai-vault-title">
+        ✅ Gói AI Đã Thanh Toán gắn với tài khoản ${escapeHtml(state.user?.email || "")} ${tierWarn}
+      </div>
+      <div class="ai-vault-sub">Bấm để chuyển đổi tức thì giữa các gói AI trả phí mà bạn đã kết nối với tài khoản này:</div>
+      <div class="ai-vault-pills">${pillsHtml}</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0;">
+      <button id="btnBannerOAuthConnected" type="button" class="btn btn-outline btn-sm">🔐 Liên kết OAuth</button>
+      <button id="btnBannerManageAI" type="button" class="btn btn-outline btn-sm">⚙️ Quản lý / Thêm gói AI</button>
+    </div>
+  `;
+
+  box.querySelectorAll("button[data-switch-prov]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const nextProv = btn.getAttribute("data-switch-prov");
+      const nextCus = btn.getAttribute("data-switch-cus") || "";
+      try {
+        const res = await api("/api/settings/switch-provider", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ provider: nextProv, active_custom_id: nextCus || null }),
+        });
+        if (res.settings) {
+          setCachedSettings(res.settings);
+        }
+        await loadSettings();
+        toast(`⚡ Đã chuyển sang gói AI: ${btn.textContent.replace("✓ Đang dùng", "").trim()}`);
+      } catch (err) {
+        toast(`⚠️ ${err.message}`);
+      }
+    });
+  });
+
+  $("btnBannerOAuthConnected")?.addEventListener("click", startOpenRouterOAuthLogin);
+  $("btnBannerManageAI")?.addEventListener("click", () => {
+    loadSettings();
+    $("testResultBox").classList.add("hidden");
+    $("modalSettings").classList.remove("hidden");
+  });
+}
+
 /* ==================== SETTINGS ==================== */
 async function loadSettings() {
   try {
@@ -218,7 +416,14 @@ async function loadSettings() {
     for (const [k, v] of Object.entries(localS)) {
       if (v && !s[k]) s[k] = v;
     }
-    if (localS.provider) s.provider = localS.provider;
+    if (!serverS.has_personal_key && localS.provider) {
+      s.provider = localS.provider;
+    }
+    setCachedSettings(s);
+
+    state.hasPersonalKey = Boolean(serverS.has_personal_key);
+    state.connectedProviders = Array.isArray(serverS.connected_providers) ? serverS.connected_providers : [];
+    state.accountTierStatus = String(s.account_tier_status || "");
 
     const upgradeModel = (val, deprecatedSet, replacement) => (!val || deprecatedSet.has(val) ? replacement : val);
     const oldOpenAI = new Set(["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o4-mini"]);
@@ -229,7 +434,7 @@ async function loadSettings() {
     $("setProvider").value = s.provider || "gemini";
     $("setProUnlimited").checked = String(s.pro_unlimited_mode ?? "true") !== "false";
     $("setAllowFallback").checked = String(s.allow_model_fallback ?? "false") === "true";
-    $("setMaxTokens").value = String(s.max_output_tokens ?? "16384");
+    $("setMaxTokens").value = String(s.max_output_tokens ?? "0");
 
     $("setGeminiKey").value = s.gemini_api_key || "";
     $("setGeminiFast").value = s.gemini_fast_model || "gemini-4-hydrogen";
@@ -288,7 +493,11 @@ async function loadSettings() {
       ollama: "Ollama",
       custom: activeCus?.name ? activeCus.name.slice(0, 12) : "Custom AI",
     };
-    $("providerBadge").textContent = badgeMap[s.provider] || s.provider;
+    $("providerBadge").textContent = hasConfiguredCurrentProviderKey()
+      ? (badgeMap[s.provider] || s.provider)
+      : "Chưa gắn AI";
+    $("providerBadge").className = hasConfiguredCurrentProviderKey() ? "badge badge-green" : "badge badge-amber";
+    renderAiAccountVaultBanner();
   } catch (e) {
     console.error(e);
   }
@@ -1484,6 +1693,13 @@ function initEvents() {
   // Create form submit
   $("formCreateProject").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!hasConfiguredCurrentProviderKey()) {
+      await loadSettings();
+      $("testResultBox").classList.add("hidden");
+      $("modalSettings").classList.remove("hidden");
+      toast("🔒 Vui lòng đăng nhập OAuth 1-Chạm hoặc gắn Gói AI đã thanh toán của bạn trước khi chạy dự án!");
+      return;
+    }
     const btn = $("btnSubmitCreate");
     btn.disabled = true;
     btn.textContent = "Đang khởi tạo dự án...";
@@ -1826,7 +2042,10 @@ function initEvents() {
     });
   });
 
-  // Settings Modal
+  // Settings Modal & 1-Click OAuth Buttons
+  $("btnOAuthOpenRouterTop")?.addEventListener("click", startOpenRouterOAuthLogin);
+  $("btnOAuthOpenRouterBox")?.addEventListener("click", startOpenRouterOAuthLogin);
+
   $("btnOpenSettings").addEventListener("click", () => {
     loadSettings();
     $("testResultBox").classList.add("hidden");
@@ -1880,8 +2099,12 @@ function initEvents() {
       });
       const ms = Math.round(performance.now() - t0);
       setCachedSettings(payload);
-      box.classList.add("ok");
-      box.innerHTML = `<strong>✓ Kết nối API thành công (${ms} ms)</strong> — Provider: <code>${escapeHtml(res.provider)}</code> • Model: <code>${escapeHtml(res.model)}</code> • Phản hồi: "${escapeHtml(res.reply)}"`;
+      const tierInfo = res.tier_info || {};
+      const isFreeWarn = tierInfo.tier === "free_warning" || tierInfo.is_paid === false;
+      box.classList.add(isFreeWarn ? "warn" : "ok");
+      box.innerHTML =
+        `<strong>✓ Kết nối API thành công (${ms} ms)</strong> — Gói: <code>${escapeHtml(res.provider)}</code> • Model: <code>${escapeHtml(res.model)}</code> • Phản hồi: "${escapeHtml(res.reply)}"` +
+        (tierInfo.summary ? `<div style="margin-top:5px;font-size:12px;">${escapeHtml(tierInfo.summary)}</div>` : "");
     } catch (e) {
       box.classList.add("err");
       box.textContent = `✕ Lỗi kết nối API: ${e.message}`;
@@ -1926,6 +2149,7 @@ function initAuthEvents() {
       showAppShellForUser(res.user);
       $("formLogin").reset();
       showCreateView();
+      await completePendingOAuthCallbackIfPresent();
       await loadSettings();
       await refreshProjectList();
       toast(`Chào mừng trở lại, ${res.user.full_name}!`);
@@ -1959,12 +2183,13 @@ function initAuthEvents() {
       showAppShellForUser(res.user);
       $("formRegister").reset();
       showCreateView();
+      await completePendingOAuthCallbackIfPresent();
       await loadSettings();
       await refreshProjectList();
       toast(
         res.user.role === "admin"
-          ? "🎉 Đăng ký thành công với quyền Quản trị viên (Admin)!"
-          : "🎉 Tạo tài khoản thành công! Hãy cấu hình API Key riêng ở góc dưới trái."
+          ? "🎉 Đăng ký thành công với quyền Quản trị viên (Admin)! Hãy kết nối gói AI trả phí của bạn."
+          : "🎉 Tạo tài khoản thành công! Hãy đăng nhập OAuth 1-Chạm hoặc gắn gói AI trả phí của bạn."
       );
     } catch (err) {
       errBox.textContent = err.message;
@@ -1988,6 +2213,11 @@ function initAuthEvents() {
 (async function bootstrap() {
   initAuthEvents();
   initEvents();
+  const initParams = new URLSearchParams(window.location.search);
+  if (initParams.get("code")) {
+    sessionStorage.setItem(SS_PENDING_OAUTH_CODE, initParams.get("code"));
+    window.history.replaceState({}, document.title, window.location.pathname);
+  }
   if (!state.token) {
     showAuthScreen("");
     return;
@@ -1996,6 +2226,7 @@ function initAuthEvents() {
     const me = await api("/api/auth/me");
     showAppShellForUser(me.user);
     showCreateView();
+    await completePendingOAuthCallbackIfPresent();
     await loadSettings();
     await refreshProjectList();
   } catch {

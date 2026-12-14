@@ -63,7 +63,12 @@ from backend.database import (
     update_source,
     update_user_admin,
 )
-from backend.llm_gateway import LLMGateway
+from backend.llm_gateway import (
+    LLMGateway,
+    exchange_openrouter_oauth_code,
+    has_personal_ai_connection,
+    list_connected_providers,
+)
 from backend.parsers.doc_parser import parse_uploaded_file
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -105,8 +110,10 @@ class AdminUserUpdatePayload(BaseModel):
 class SettingsPayload(BaseModel):
     provider: str = "gemini"
     pro_unlimited_mode: str = "true"
-    max_output_tokens: str = "16384"
+    max_output_tokens: str = "0"
     allow_model_fallback: str = "false"
+    connected_oauth_label: str | None = None
+    account_tier_status: str | None = None
     gemini_api_key: str | None = None
     gemini_fast_model: str = "gemini-4-hydrogen"
     gemini_deep_model: str = "gemini-4-carbon"
@@ -129,6 +136,17 @@ class SettingsPayload(BaseModel):
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str = "qwen3.8:27b"
     custom_providers_json: str | None = None
+    active_custom_id: str | None = None
+
+
+class OpenRouterOAuthExchangePayload(BaseModel):
+    code: str
+    code_verifier: str
+    code_challenge_method: str = "S256"
+
+
+class SwitchProviderPayload(BaseModel):
+    provider: str
     active_custom_id: str | None = None
 
 
@@ -243,8 +261,8 @@ def _merge_user_runtime_settings(user: dict[str, Any], override: dict[str, Any] 
         for k, v in override.items():
             if v is not None and v != "":
                 merged[k] = v
-    # Mỗi user dùng API Key riêng; chỉ Admin mới được tùy chọn fallback env key nếu chưa nhập tay
-    merged["_allow_env_fallback"] = user.get("role") == "admin"
+    # Bắt buộc 100% mọi tài khoản sử dụng gói AI cá nhân đã kết nối của riêng họ (tắt hoàn toàn fallback key chung của hệ thống)
+    merged["_allow_env_fallback"] = False
     return merged
 
 
@@ -353,16 +371,17 @@ def api_admin_delete_user(
     return {"ok": True}
 
 
-# ==================== PER-USER AI SETTINGS ROUTES ====================
+# ==================== PER-USER AI SETTINGS & OAUTH ROUTES ====================
 @app.get("/api/settings")
 def api_get_settings(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     s = get_user_settings(user["id"])
-    is_admin = user.get("role") == "admin"
     return {
         **s,
         "is_serverless": IS_SERVERLESS,
-        "has_env_gemini_key": is_admin and bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
-        "has_env_openai_key": is_admin and bool(os.environ.get("OPENAI_API_KEY")),
+        "has_env_gemini_key": False,
+        "has_env_openai_key": False,
+        "has_personal_key": has_personal_ai_connection(s),
+        "connected_providers": list_connected_providers(s),
     }
 
 
@@ -370,7 +389,70 @@ def api_get_settings(user: dict[str, Any] = Depends(get_current_user)) -> dict[s
 def api_save_settings(payload: SettingsPayload, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     updates = payload.model_dump(exclude_none=True)
     saved = save_user_settings(user["id"], updates)
-    return {"ok": True, "settings": saved}
+    return {
+        "ok": True,
+        "settings": saved,
+        "has_personal_key": has_personal_ai_connection(saved),
+        "connected_providers": list_connected_providers(saved),
+    }
+
+
+@app.post("/api/settings/switch-provider")
+def api_switch_provider(payload: SwitchProviderPayload, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    current = get_user_settings(user["id"])
+    candidate = dict(current)
+    candidate["provider"] = payload.provider.strip().lower()
+    if payload.active_custom_id is not None:
+        candidate["active_custom_id"] = payload.active_custom_id.strip()
+    if not has_personal_ai_connection(candidate):
+        raise HTTPException(
+            status_code=400,
+            detail="Gói AI này chưa được kết nối trong tài khoản của bạn. Vui lòng gắn khóa hoặc đăng nhập OAuth trước.",
+        )
+    updates: dict[str, Any] = {"provider": candidate["provider"]}
+    if payload.active_custom_id is not None:
+        updates["active_custom_id"] = candidate["active_custom_id"]
+    saved = save_user_settings(user["id"], updates)
+    return {
+        "ok": True,
+        "settings": saved,
+        "has_personal_key": has_personal_ai_connection(saved),
+        "connected_providers": list_connected_providers(saved),
+    }
+
+
+@app.post("/api/settings/oauth/openrouter/exchange")
+def api_oauth_openrouter_exchange(
+    payload: OpenRouterOAuthExchangePayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        exchanged = exchange_openrouter_oauth_code(
+            code=payload.code,
+            code_verifier=payload.code_verifier,
+            code_challenge_method=payload.code_challenge_method,
+        )
+        tier_info = exchanged["tier_info"]
+        saved = save_user_settings(
+            user["id"],
+            {
+                "provider": "openrouter",
+                "openrouter_api_key": exchanged["api_key"],
+                "pro_unlimited_mode": "true",
+                "max_output_tokens": "0",
+                "connected_oauth_label": tier_info.get("label") or "OAuth 1-Chạm",
+                "account_tier_status": tier_info.get("tier") or "paid",
+            },
+        )
+        return {
+            "ok": True,
+            "tier_info": tier_info,
+            "settings": saved,
+            "has_personal_key": has_personal_ai_connection(saved),
+            "connected_providers": list_connected_providers(saved),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/settings/test")
@@ -378,7 +460,10 @@ def api_test_settings(payload: SettingsPayload, user: dict[str, Any] = Depends(g
     merged = _merge_user_runtime_settings(user, payload.model_dump(exclude_none=True))
     try:
         gw = LLMGateway(settings_override=merged)
-        return gw.test_connection()
+        res = gw.test_connection()
+        tier_status = (res.get("tier_info") or {}).get("tier") or "paid"
+        save_user_settings(user["id"], {"account_tier_status": tier_status})
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -155,6 +155,9 @@
           </div>
         </div>
 
+        <!-- PER-USER PAID AI SUBSCRIPTION VAULT & 1-CLICK SWITCHER -->
+        <div id="aiAccountVaultBanner" class="ai-vault-banner"></div>
+
         <form id="formCreateProject" class="card create-form">
           <div class="form-section-title">1. Thông tin Đề tài & Chuẩn Học thuật</div>
           <div class="form-grid-2">
@@ -538,12 +541,21 @@
     <div class="modal-card modal-api-pro">
       <div class="modal-header">
         <div>
-          <h2>⚡ Kết nối Gói AI Riêng Của Bạn (BYO-AI Pro)</h2>
-          <p class="muted-sm">Mỗi tài khoản tự gắn gói AI trả phí / doanh nghiệp của riêng mình để mở tối đa hạn mức Token & đọc toàn văn tài liệu dài. Khóa lưu độc lập tuyệt đối.</p>
+          <h2>⚡ Kết nối Tài khoản & Gói AI Đã Thanh Toán Của Bạn</h2>
+          <p class="muted-sm">Đăng nhập OAuth 1-Chạm hoặc gắn trực tiếp các gói AI trả phí vào tài khoản của bạn. Sau khi lưu, bạn đăng nhập ở bất kỳ đâu cũng chọn dùng được ngay mọi gói AI đã thanh toán mà không bị giới hạn Token.</p>
         </div>
         <button id="btnCloseSettings" class="btn-icon">✕</button>
       </div>
       <div class="modal-body">
+        <!-- 1-CLICK OAUTH AI ACCOUNT LOGIN -->
+        <div class="oauth-oneclick-box">
+          <div class="oauth-oneclick-info">
+            <div class="oauth-oneclick-title">🔐 Đăng nhập Tài khoản AI 1-Chạm (OAuth — Hỗ trợ Sign in with Google)</div>
+            <div class="oauth-oneclick-desc">Không cần tạo hay copy API Key thủ công: đăng nhập thẳng vào tài khoản <strong>OpenRouter</strong> đã nạp Credit của bạn để dùng chung <strong>Google Gemini 4, OpenAI GPT-6.2, Claude 5.5, DeepSeek V4</strong> không giới hạn Token.</div>
+          </div>
+          <button id="btnOAuthOpenRouterTop" type="button" class="btn btn-primary btn-sm">🔐 Đăng nhập OAuth 1-Chạm</button>
+        </div>
+
         <input id="setProvider" type="hidden" value="gemini" />
         <div class="provider-cards-grid provider-cards-7">
           <button type="button" class="provider-card active" data-provider="gemini">
@@ -606,8 +618,8 @@
               <input id="setGeminiKey" type="password" placeholder="Dán mã AQ.... hoặc AIzaSy... từ gói Google AI của bạn" autocomplete="off" />
               <button type="button" class="btn-eye" data-toggle-secret="setGeminiKey" title="Hiện / Ẩn khóa API">👁️</button>
             </div>
-            <small class="muted-sm" style="font-size:11.5px;">💡 Chủ gói <strong>Google AI Pro / Ultra</strong>: bật liên kết Cloud Billing (sử dụng khoản Cloud Credit tặng kèm hàng tháng trong gói Pro) tại AI Studio để chạy ở Paid Tier không bị giới hạn băng thông.</small>
-            <small id="envGeminiHint" class="hint-green hidden">✓ Quản trị viên: Đã nhận diện khóa GEMINI_API_KEY từ biến môi trường hệ thống.</small>
+            <small class="muted-sm" style="font-size:11.5px;">💡 <strong>Lưu ý chính sách Google:</strong> Gói chat web <em>Google One AI Pro</em> trên <code>gemini.google.com</code> bị Google khóa riêng, không mở qua OAuth web bên thứ 3. Để chạy không giới hạn token qua API, hãy bật <strong>Cloud Billing / Paid Tier</strong> tại <a href="https://aistudio.google.com/apikey" target="_blank">Google AI Studio</a> (có thể tận dụng khoản Cloud Credit tặng kèm của gói Pro) hoặc bấm <strong>Đăng nhập OAuth 1-Chạm</strong> phía trên.</small>
+            <small id="envGeminiHint" class="hint-green hidden"></small>
           </div>
           <div class="form-grid-2">
             <div class="form-group">
@@ -638,6 +650,7 @@
               <input id="setOpenAIKey" type="password" placeholder="sk-proj-..." autocomplete="off" />
               <button type="button" class="btn-eye" data-toggle-secret="setOpenAIKey" title="Hiện / Ẩn khóa API">👁️</button>
             </div>
+            <small class="muted-sm" style="font-size:11.5px;">💡 <strong>Lưu ý chính sách OpenAI:</strong> Gói chat <em>ChatGPT Plus</em> trên <code>chatgpt.com</code> tách biệt với API; hãy dùng khóa từ tài khoản đã thanh toán Credit tại <a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank">OpenAI Platform Billing</a> hoặc dùng <strong>Đăng nhập OAuth 1-Chạm</strong> phía trên.</small>
           </div>
           <div class="form-group">
             <label for="setOpenAIBase">API Endpoint (Mặc định OpenAI hoặc cổng Azure/Enterprise riêng)</label>
@@ -757,10 +770,14 @@
 
         <!-- OPENROUTER -->
         <div id="cfgOpenRouter" class="provider-box hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;">
+            <span style="font-size:12.5px;color:#1e3a8a;">🔐 <strong>Khuyên dùng:</strong> Bấm đăng nhập OAuth để tự động lấy khóa & kiểm tra ví Paid Credit từ tài khoản của bạn.</span>
+            <button id="btnOAuthOpenRouterBox" type="button" class="btn btn-primary btn-sm">🔐 Đăng nhập OAuth OpenRouter / Google</button>
+          </div>
           <div class="form-group">
             <div class="label-row">
-              <label for="setOpenRouterKey">Khóa OpenRouter Cá nhân</label>
-              <a href="https://openrouter.ai/keys" target="_blank" class="api-help-link">Quản lý Key OpenRouter ↗</a>
+              <label for="setOpenRouterKey">Hoặc dán trực tiếp Khóa OpenRouter Trả phí</label>
+              <a href="https://openrouter.ai/credits" target="_blank" class="api-help-link">Kiểm tra Số dư Paid Credits ↗</a>
             </div>
             <div class="secret-input-wrap">
               <input id="setOpenRouterKey" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
@@ -877,16 +894,16 @@
             <div class="form-group">
               <label for="setMaxTokens">Trần Token đầu ra mỗi chặng (Max Output Tokens)</label>
               <select id="setMaxTokens">
-                <option value="0">♾️ Không đặt trần cứng (Bung tối đa theo Model của bạn)</option>
+                <option value="0" selected>♾️ Không đặt trần cứng (Bung 100% tối đa theo Gói AI trả phí của bạn)</option>
                 <option value="32768">Siêu dài — 32.768 tokens / lượt</option>
-                <option value="16384" selected>Gói Pro chuẩn — 16.384 tokens / lượt</option>
+                <option value="16384">Gói Pro chuẩn — 16.384 tokens / lượt</option>
                 <option value="8192">Cân bằng — 8.192 tokens / lượt</option>
               </select>
             </div>
             <div class="form-group" style="justify-content:flex-end;">
               <label class="checkbox-row" style="padding:8px 11px;">
                 <input id="setProUnlimited" type="checkbox" checked />
-                <span><strong>Đọc sâu toàn văn PDF dài (tối đa 80 trang/file)</strong> theo ngữ cảnh lớn của gói Pro</span>
+                <span><strong>Đọc sâu toàn văn 100% số trang PDF/DOCX dài (Không giới hạn số trang)</strong> theo ngữ cảnh lớn của gói trả phí</span>
               </label>
             </div>
           </div>
