@@ -34,10 +34,12 @@ const state = {
   hasPersonalKey: false,
   connectedProviders: [],
   accountTierStatus: "",
+  googleOAuthConnected: false,
+  googleOAuthEmail: "",
+  googleUserProjectId: "",
+  googleProjects: [],
+  googleBillingEnabled: false,
 };
-
-const LS_PKCE_VERIFIER_KEY = "scholarstudio_pkce_verifier_v1";
-const SS_PENDING_OAUTH_CODE = "scholarstudio_pending_oauth_code_v1";
 
 function _userNs() {
   return state.user?.id || "anon";
@@ -214,79 +216,191 @@ async function ensureProjectRestoredIfColdStart(projectId) {
   }
 }
 
-/* ==================== 1-CLICK OAUTH PKCE & MULTI-SUBSCRIPTION VAULT ==================== */
-function _base64UrlEncodeBytes(bytes) {
-  let str = "";
-  for (let i = 0; i < bytes.length; i++) {
-    str += String.fromCharCode(bytes[i]);
-  }
-  return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-async function startOpenRouterOAuthLogin() {
+/* ==================== GOOGLE SIGN-IN (SSO + USER-BILLED GOOGLE AI) & MULTI-PLAN VAULT ==================== */
+async function openGoogleOAuthSetupModal() {
   try {
-    const rand = new Uint8Array(48);
-    window.crypto.getRandomValues(rand);
-    const verifier = _base64UrlEncodeBytes(rand);
-    const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-    const challenge = _base64UrlEncodeBytes(new Uint8Array(digest));
-
-    localStorage.setItem(LS_PKCE_VERIFIER_KEY, verifier);
-    const callbackUrl = `${window.location.origin}${window.location.pathname}`;
-    const authUrl =
-      `https://openrouter.ai/auth?callback_url=${encodeURIComponent(callbackUrl)}` +
-      `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256`;
-    window.location.href = authUrl;
+    const cfg = await api("/api/auth/google/config");
+    $("gSetupOriginUrl").value = cfg.origin || window.location.origin;
+    $("gSetupRedirectUrl").value = cfg.redirect_uri || `${window.location.origin}/api/auth/google/callback`;
+    $("inpGoogleClientId").value = cfg.client_id || "";
+    $("inpGoogleClientSecret").value = "";
+    $("gSetupErrorBox").classList.add("hidden");
+    $("modalGoogleSetup").classList.remove("hidden");
   } catch (err) {
-    alert(`Không thể khởi tạo đăng nhập OAuth: ${err.message}`);
+    alert(err.message);
   }
 }
 
-async function completePendingOAuthCallbackIfPresent() {
-  const params = new URLSearchParams(window.location.search);
-  const urlCode = params.get("code");
-  if (urlCode) {
-    sessionStorage.setItem(SS_PENDING_OAUTH_CODE, urlCode);
-    window.history.replaceState({}, document.title, window.location.pathname);
-  }
-  if (!state.token || !state.user) return;
-
-  const pendingCode = sessionStorage.getItem(SS_PENDING_OAUTH_CODE);
-  const verifier = localStorage.getItem(LS_PKCE_VERIFIER_KEY);
-  if (!pendingCode || !verifier) return;
-
-  sessionStorage.removeItem(SS_PENDING_OAUTH_CODE);
-  localStorage.removeItem(LS_PKCE_VERIFIER_KEY);
-
+async function triggerGoogleSignIn() {
   try {
-    toast("🔐 Đang xác thực tài khoản AI của bạn qua OAuth...");
-    const res = await api("/api/settings/oauth/openrouter/exchange", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        code: pendingCode,
-        code_verifier: verifier,
-        code_challenge_method: "S256",
-      }),
+    const cfg = await api("/api/auth/google/config");
+    if (!cfg.configured) {
+      await openGoogleOAuthSetupModal();
+      return;
+    }
+
+    // Nếu đã cấu hình cả Client ID + Client Secret -> chạy OAuth Authorization Code chuẩn với refresh_token vĩnh viễn
+    if (cfg.has_secret) {
+      const linkParam = state.token ? `?link_token=${encodeURIComponent(state.token)}` : "";
+      window.location.href = `/api/auth/google/login${linkParam}`;
+      return;
+    }
+
+    // Nếu chỉ mới cấu hình Client ID -> chạy popup Google Identity Services trực tiếp trên trình duyệt
+    if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+      alert("Đang tải thư viện Google Sign-In, vui lòng bấm lại sau 1 giây.");
+      return;
+    }
+    const tokenClient = window.google.accounts.oauth2.initTokenClient({
+      client_id: cfg.client_id,
+      scope: cfg.scopes,
+      callback: async (tokenResp) => {
+        if (tokenResp.error || !tokenResp.access_token) {
+          if (tokenResp.error) toast(`⚠️ Đăng nhập Google bị hủy: ${tokenResp.error}`);
+          return;
+        }
+        try {
+          toast("🔵 Đang xác thực tài khoản Google & kiểm tra gói Google AI của bạn...");
+          const res = await api("/api/auth/google/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              access_token: tokenResp.access_token,
+              expires_in: Number(tokenResp.expires_in || 3500),
+            }),
+          });
+          setAuthToken(res.token);
+          showAppShellForUser(res.user);
+          showCreateView();
+          await loadSettings();
+          await refreshProjectList();
+          toast(`🎉 Đã đăng nhập Google (${res.user.email}) & đồng bộ gói AI của bạn!`);
+        } catch (err) {
+          alert(`Lỗi đăng nhập Google: ${err.message}`);
+        }
+      },
     });
-    if (res.settings) {
-      setCachedSettings(res.settings);
-    }
+    tokenClient.requestAccessToken({ prompt: "consent" });
+  } catch (err) {
+    alert(`Không thể khởi tạo Đăng nhập Google: ${err.message}`);
+  }
+}
+
+async function syncGoogleProjectsNow() {
+  try {
+    toast("🔄 Đang quét lại các Project thanh toán trên tài khoản Google của bạn...");
+    const res = await api("/api/settings/google/sync-projects", { method: "POST" });
+    if (res.settings) setCachedSettings(res.settings);
     await loadSettings();
-    if (res.tier_info?.is_paid === false) {
-      toast("⚠️ Đã kết nối OAuth nhưng tài khoản chưa nạp Credit (Free Tier). Vui lòng nạp Credit để không bị giới hạn token!");
+    if (res.projects && res.projects.length) {
+      toast(`✅ Đã đồng bộ ${res.projects.length} Project từ tài khoản Google của bạn!`);
     } else {
-      toast("🎉 Đã đăng nhập & kích hoạt Gói AI Trả phí thành công (Mở khóa 200+ Model Gemini / GPT / Claude)!");
+      toast("⚠️ Chưa tìm thấy Project trên Gmail này — hãy mở Google AI Studio nhận $10 Credit gói Pro rồi bấm Đồng bộ lại.");
     }
   } catch (err) {
-    toast(`⚠️ Không thể hoàn tất kết nối OAuth: ${err.message}`);
+    toast(`⚠️ ${err.message}`);
   }
+}
+
+async function disconnectGoogleAccount() {
+  try {
+    await api("/api/settings/google/disconnect", { method: "POST" });
+    await loadSettings();
+    toast("Đã ngắt liên kết phiên Google OAuth.");
+  } catch (err) {
+    toast(`⚠️ ${err.message}`);
+  }
+}
+
+function renderGoogleOAuthModalBox() {
+  const box = $("googleOAuthTopBox");
+  if (!box) return;
+
+  if (!state.googleOAuthConnected) {
+    box.innerHTML = `
+      <div class="oauth-oneclick-info">
+        <div class="oauth-oneclick-title">🔵 Đăng nhập bằng Tài khoản Google (Không cần tạo hay copy API Key)</div>
+        <div class="oauth-oneclick-desc">
+          Đăng nhập trực tiếp bằng Gmail đã thanh toán <strong>Google AI Pro / Google Cloud</strong> của bạn để hệ thống tự động kết nối Project thanh toán và mở khóa <strong>Gemini 4 Carbon / Hydrogen</strong> không giới hạn Token.
+        </div>
+      </div>
+      <button id="btnGoogleConnectModal" type="button" class="btn btn-primary btn-sm">🔵 Đăng nhập bằng Google</button>
+    `;
+    $("btnGoogleConnectModal")?.addEventListener("click", triggerGoogleSignIn);
+    return;
+  }
+
+  const projs = state.googleProjects || [];
+  let projControlHtml = "";
+  if (projs.length > 0) {
+    const opts = projs
+      .map((p) => {
+        const sel = p.project_id === state.googleUserProjectId ? "selected" : "";
+        const billTag = p.billing_enabled ? "💳 Paid Billing" : "Free Tier";
+        return `<option value="${escapeHtml(p.project_id)}" ${sel}>${escapeHtml(p.name)} (${escapeHtml(p.project_id)}) — ${billTag}</option>`;
+      })
+      .join("");
+    projControlHtml = `
+      <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <label style="font-size:12px;font-weight:600;color:#1e3a8a;">Project thanh toán trên Google của bạn:</label>
+        <select id="selGoogleUserProject" class="select-sm" style="flex:1;min-width:220px;">${opts}</select>
+      </div>
+    `;
+  } else {
+    projControlHtml = `
+      <div style="margin-top:8px;padding:8px 10px;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;font-size:12px;color:#92400e;">
+        ⚠️ Gmail <strong>${escapeHtml(state.googleOAuthEmail)}</strong> chưa khởi tạo Project trên Google AI Studio. Hãy mở
+        <a href="https://aistudio.google.com/" target="_blank" style="font-weight:700;color:#b45309;">Google AI Studio ↗</a>
+        bấm <strong>"Claim monthly credits"</strong> (nhận $10/tháng miễn phí đi kèm gói Google AI Pro) rồi bấm <strong>🔄 Đồng bộ lại</strong>.
+        <div style="margin-top:6px;display:flex;gap:6px;align-items:center;">
+          <input id="inpManualGoogleProject" type="text" placeholder="Hoặc nhập mã Google Cloud Project ID của bạn..." value="${escapeHtml(state.googleUserProjectId)}" style="font-size:12px;padding:5px 8px;" />
+        </div>
+      </div>
+    `;
+  }
+
+  box.innerHTML = `
+    <div class="oauth-oneclick-info" style="width:100%;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div class="oauth-oneclick-title">
+          ✅ Đã kết nối Tài khoản Google: <strong>${escapeHtml(state.googleOAuthEmail)}</strong>
+          ${
+            state.googleBillingEnabled
+              ? `<span class="badge badge-green" style="margin-left:6px;">💳 Gói Paid đã kích hoạt</span>`
+              : state.googleUserProjectId
+                ? `<span class="badge badge-amber" style="margin-left:6px;">Chưa bật Paid Billing trên Project này</span>`
+                : ""
+          }
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button id="btnModalSyncGoogle" type="button" class="btn btn-outline btn-sm">🔄 Đồng bộ lại</button>
+          <button id="btnModalSwitchGoogle" type="button" class="btn btn-outline btn-sm">Đổi Gmail</button>
+          <button id="btnModalDisconnectGoogle" type="button" class="btn btn-outline btn-sm" style="color:#dc2626;">Ngắt</button>
+        </div>
+      </div>
+      ${projControlHtml}
+    </div>
+  `;
+
+  $("btnModalSyncGoogle")?.addEventListener("click", syncGoogleProjectsNow);
+  $("btnModalSwitchGoogle")?.addEventListener("click", triggerGoogleSignIn);
+  $("btnModalDisconnectGoogle")?.addEventListener("click", disconnectGoogleAccount);
+  $("selGoogleUserProject")?.addEventListener("change", (e) => {
+    state.googleUserProjectId = e.target.value;
+  });
+  $("inpManualGoogleProject")?.addEventListener("input", (e) => {
+    state.googleUserProjectId = e.target.value.trim();
+  });
 }
 
 function hasConfiguredCurrentProviderKey() {
   if (state.hasPersonalKey) return true;
   const s = getCachedSettings();
   const p = (s.provider || $("setProvider")?.value || "gemini").toLowerCase();
+  if (p === "gemini") {
+    if ((s.gemini_api_key || "").trim()) return true;
+    return Boolean(state.googleOAuthConnected && state.googleUserProjectId);
+  }
   if (p === "ollama") return !state.isServerless && Boolean((s.ollama_base_url || "").trim());
   if (p === "custom") {
     try {
@@ -298,7 +412,6 @@ function hasConfiguredCurrentProviderKey() {
     }
   }
   const keyMap = {
-    gemini: "gemini_api_key",
     openai: "openai_api_key",
     claude: "claude_api_key",
     deepseek: "deepseek_api_key",
@@ -315,21 +428,46 @@ function renderAiAccountVaultBanner() {
   const connected = state.connectedProviders || [];
   const hasActive = hasConfiguredCurrentProviderKey();
 
+  // Trường hợp đã đăng nhập bằng Google nhưng Gmail chưa kích hoạt Project nhận $10 Credit trên AI Studio
+  if (state.googleOAuthConnected && !state.googleUserProjectId && !hasActive) {
+    box.className = "ai-vault-banner missing";
+    box.innerHTML = `
+      <div style="flex:1;min-width:260px;">
+        <div class="ai-vault-title">🔵 Đã đăng nhập Google (${escapeHtml(state.googleOAuthEmail)}) — Kích hoạt ví $10 Credit của gói Google AI Pro để chạy ngay</div>
+        <div class="ai-vault-sub">
+          Tài khoản Gmail của bạn chưa có Project kích hoạt API. Hãy bấm mở <strong>Google AI Studio</strong>, chọn <em>"Claim monthly credits"</em> (nhận $10/tháng miễn phí đi kèm gói Google AI Pro), rồi bấm <strong>🔄 Đồng bộ lại từ Google</strong> (hoặc gắn gói GPT/Claude khác).
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0;">
+        <a href="https://aistudio.google.com/" target="_blank" class="btn btn-primary">🎁 Mở Google AI Studio nhận Credit ↗</a>
+        <button id="btnBannerSyncGoogle" type="button" class="btn btn-outline">🔄 Đồng bộ lại từ Google</button>
+        <button id="btnBannerOpenSettings" type="button" class="btn btn-outline">⚡ Gắn gói AI khác</button>
+      </div>
+    `;
+    $("btnBannerSyncGoogle")?.addEventListener("click", syncGoogleProjectsNow);
+    $("btnBannerOpenSettings")?.addEventListener("click", () => {
+      loadSettings();
+      $("testResultBox").classList.add("hidden");
+      $("modalSettings").classList.remove("hidden");
+    });
+    return;
+  }
+
   if (!connected.length || !hasActive) {
     box.className = "ai-vault-banner missing";
     box.innerHTML = `
       <div style="flex:1;min-width:260px;">
-        <div class="ai-vault-title">🔒 Bắt buộc: Kết nối Gói AI Trả Phí Cá Nhân Của Bạn (Không giới hạn Token)</div>
+        <div class="ai-vault-title">🔵 Đăng nhập Tài khoản Google Để Dùng Ngay Gói AI Trả Phí Của Bạn (Không giới hạn Token)</div>
         <div class="ai-vault-sub">
-          Hệ thống không dùng chung gói Free để đảm bảo 100% tốc độ & không giới hạn Token. Hãy <strong>Đăng nhập OAuth 1-Chạm</strong> bằng tài khoản của bạn (dùng mọi model Gemini, GPT, Claude, DeepSeek trên 1 ví trả phí) hoặc gắn khóa <strong>Google AI Paid / OpenAI / Claude</strong> lưu theo tài khoản <strong>${escapeHtml(state.user?.email || "")}</strong>.
+          Chỉ cần <strong>Đăng nhập bằng Google</strong> là hệ thống tự động kết nối gói <strong>Google AI Pro / Cloud</strong> đã thanh toán trên Gmail của bạn (không cần nhập API Key), hoặc bạn có thể gắn thêm gói <strong>OpenAI GPT / Claude</strong> lưu theo tài khoản <strong>${escapeHtml(state.user?.email || "")}</strong>.
         </div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0;">
-        <button id="btnBannerOAuth" type="button" class="btn btn-primary">🔐 Đăng nhập Tài khoản AI (OAuth 1-Chạm)</button>
-        <button id="btnBannerOpenSettings" type="button" class="btn btn-outline">⚡ Gắn Gói Google AI / GPT / Claude</button>
+        <button id="btnBannerGoogleLogin" type="button" class="btn btn-primary">🔵 Đăng nhập bằng Google</button>
+        <button id="btnBannerOpenSettings" type="button" class="btn btn-outline">⚡ Gắn thêm GPT / Claude / Gói khác</button>
       </div>
     `;
-    $("btnBannerOAuth")?.addEventListener("click", startOpenRouterOAuthLogin);
+    $("btnBannerGoogleLogin")?.addEventListener("click", triggerGoogleSignIn);
     $("btnBannerOpenSettings")?.addEventListener("click", () => {
       loadSettings();
       $("testResultBox").classList.add("hidden");
@@ -340,7 +478,7 @@ function renderAiAccountVaultBanner() {
 
   const tierWarn =
     state.accountTierStatus === "free_warning"
-      ? `<span class="badge badge-amber" style="margin-left:6px;">⚠️ Đang ở Free Tier — Hãy nạp Credit trên tài khoản AI để mở không giới hạn</span>`
+      ? `<span class="badge badge-amber" style="margin-left:6px;">⚠️ Project chưa bật Paid Billing / $10 Credit gói Pro</span>`
       : `<span class="badge badge-green" style="margin-left:6px;">♾️ Mở 100% Trần Token & Đọc Toàn Văn PDF</span>`;
 
   const pillsHtml = connected
@@ -366,13 +504,17 @@ function renderAiAccountVaultBanner() {
   box.innerHTML = `
     <div style="flex:1;min-width:260px;">
       <div class="ai-vault-title">
-        ✅ Gói AI Đã Thanh Toán gắn với tài khoản ${escapeHtml(state.user?.email || "")} ${tierWarn}
+        ✅ Gói AI Đã Thanh Toán của tài khoản ${escapeHtml(state.googleOAuthEmail || state.user?.email || "")} ${tierWarn}
       </div>
-      <div class="ai-vault-sub">Bấm để chuyển đổi tức thì giữa các gói AI trả phí mà bạn đã kết nối với tài khoản này:</div>
+      <div class="ai-vault-sub">Chọn bất kỳ gói AI trả phí nào bạn đã thanh toán trên tài khoản này:</div>
       <div class="ai-vault-pills">${pillsHtml}</div>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0;">
-      <button id="btnBannerOAuthConnected" type="button" class="btn btn-outline btn-sm">🔐 Liên kết OAuth</button>
+      ${
+        !state.googleOAuthConnected
+          ? `<button id="btnBannerGoogleLink" type="button" class="btn btn-outline btn-sm">🔵 Kết nối Google</button>`
+          : `<button id="btnBannerSyncGoogleOk" type="button" class="btn btn-outline btn-sm">🔄 Đồng bộ Google</button>`
+      }
       <button id="btnBannerManageAI" type="button" class="btn btn-outline btn-sm">⚙️ Quản lý / Thêm gói AI</button>
     </div>
   `;
@@ -387,9 +529,7 @@ function renderAiAccountVaultBanner() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ provider: nextProv, active_custom_id: nextCus || null }),
         });
-        if (res.settings) {
-          setCachedSettings(res.settings);
-        }
+        if (res.settings) setCachedSettings(res.settings);
         await loadSettings();
         toast(`⚡ Đã chuyển sang gói AI: ${btn.textContent.replace("✓ Đang dùng", "").trim()}`);
       } catch (err) {
@@ -398,7 +538,8 @@ function renderAiAccountVaultBanner() {
     });
   });
 
-  $("btnBannerOAuthConnected")?.addEventListener("click", startOpenRouterOAuthLogin);
+  $("btnBannerGoogleLink")?.addEventListener("click", triggerGoogleSignIn);
+  $("btnBannerSyncGoogleOk")?.addEventListener("click", syncGoogleProjectsNow);
   $("btnBannerManageAI")?.addEventListener("click", () => {
     loadSettings();
     $("testResultBox").classList.add("hidden");
@@ -424,6 +565,11 @@ async function loadSettings() {
     state.hasPersonalKey = Boolean(serverS.has_personal_key);
     state.connectedProviders = Array.isArray(serverS.connected_providers) ? serverS.connected_providers : [];
     state.accountTierStatus = String(s.account_tier_status || "");
+    state.googleOAuthConnected = Boolean(serverS.google_oauth_connected);
+    state.googleOAuthEmail = String(serverS.google_oauth_email || "");
+    state.googleUserProjectId = String(serverS.google_user_project_id || "");
+    state.googleProjects = Array.isArray(serverS.google_projects) ? serverS.google_projects : [];
+    state.googleBillingEnabled = String(serverS.google_billing_enabled || "false") === "true";
 
     const upgradeModel = (val, deprecatedSet, replacement) => (!val || deprecatedSet.has(val) ? replacement : val);
     const oldOpenAI = new Set(["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o4-mini"]);
@@ -497,6 +643,7 @@ async function loadSettings() {
       ? (badgeMap[s.provider] || s.provider)
       : "Chưa gắn AI";
     $("providerBadge").className = hasConfiguredCurrentProviderKey() ? "badge badge-green" : "badge badge-amber";
+    renderGoogleOAuthModalBox();
     renderAiAccountVaultBanner();
   } catch (e) {
     console.error(e);
@@ -559,6 +706,7 @@ function collectSettingsPayload() {
     pro_unlimited_mode: $("setProUnlimited").checked ? "true" : "false",
     max_output_tokens: $("setMaxTokens").value,
     allow_model_fallback: $("setAllowFallback").checked ? "true" : "false",
+    google_user_project_id: state.googleUserProjectId || "",
     gemini_api_key: $("setGeminiKey").value.trim(),
     gemini_fast_model: $("setGeminiFast").value.trim(),
     gemini_deep_model: $("setGeminiDeep").value.trim(),
@@ -1697,7 +1845,7 @@ function initEvents() {
       await loadSettings();
       $("testResultBox").classList.add("hidden");
       $("modalSettings").classList.remove("hidden");
-      toast("🔒 Vui lòng đăng nhập OAuth 1-Chạm hoặc gắn Gói AI đã thanh toán của bạn trước khi chạy dự án!");
+      toast("🔵 Vui lòng Đăng nhập bằng Google hoặc gắn Gói AI đã thanh toán của bạn trước khi chạy dự án!");
       return;
     }
     const btn = $("btnSubmitCreate");
@@ -2042,9 +2190,44 @@ function initEvents() {
     });
   });
 
-  // Settings Modal & 1-Click OAuth Buttons
-  $("btnOAuthOpenRouterTop")?.addEventListener("click", startOpenRouterOAuthLogin);
-  $("btnOAuthOpenRouterBox")?.addEventListener("click", startOpenRouterOAuthLogin);
+  // Settings Modal & Google OAuth Setup Modal
+  $("btnAdminGoogleOAuthCfg")?.addEventListener("click", openGoogleOAuthSetupModal);
+  $("btnCloseGoogleSetup")?.addEventListener("click", () => $("modalGoogleSetup").classList.add("hidden"));
+  $("btnCancelGoogleSetup")?.addEventListener("click", () => $("modalGoogleSetup").classList.add("hidden"));
+
+  document.querySelectorAll("button[data-copy-target]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const inp = $(btn.getAttribute("data-copy-target"));
+      if (inp && inp.value) {
+        await navigator.clipboard.writeText(inp.value);
+        toast("📋 Đã sao chép đường dẫn!");
+      }
+    });
+  });
+
+  $("btnSaveGoogleSetup")?.addEventListener("click", async () => {
+    const errBox = $("gSetupErrorBox");
+    errBox.classList.add("hidden");
+    const cid = $("inpGoogleClientId").value.trim();
+    const csec = $("inpGoogleClientSecret").value.trim();
+    const btn = $("btnSaveGoogleSetup");
+    btn.disabled = true;
+    try {
+      await api("/api/auth/google/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client_id: cid, client_secret: csec }),
+      });
+      $("modalGoogleSetup").classList.add("hidden");
+      toast("✅ Đã kích hoạt Đăng nhập bằng Google cho toàn hệ thống!");
+      triggerGoogleSignIn();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   $("btnOpenSettings").addEventListener("click", () => {
     loadSettings();
@@ -2113,6 +2296,8 @@ function initEvents() {
 }
 
 function initAuthEvents() {
+  $("btnGoogleSsoAuth")?.addEventListener("click", triggerGoogleSignIn);
+
   $("tabAuthLogin").addEventListener("click", () => {
     $("tabAuthLogin").classList.add("active");
     $("tabAuthRegister").classList.remove("active");
@@ -2149,7 +2334,6 @@ function initAuthEvents() {
       showAppShellForUser(res.user);
       $("formLogin").reset();
       showCreateView();
-      await completePendingOAuthCallbackIfPresent();
       await loadSettings();
       await refreshProjectList();
       toast(`Chào mừng trở lại, ${res.user.full_name}!`);
@@ -2183,13 +2367,12 @@ function initAuthEvents() {
       showAppShellForUser(res.user);
       $("formRegister").reset();
       showCreateView();
-      await completePendingOAuthCallbackIfPresent();
       await loadSettings();
       await refreshProjectList();
       toast(
         res.user.role === "admin"
           ? "🎉 Đăng ký thành công với quyền Quản trị viên (Admin)! Hãy kết nối gói AI trả phí của bạn."
-          : "🎉 Tạo tài khoản thành công! Hãy đăng nhập OAuth 1-Chạm hoặc gắn gói AI trả phí của bạn."
+          : "🎉 Tạo tài khoản thành công! Hãy Đăng nhập bằng Google hoặc gắn gói AI trả phí của bạn."
       );
     } catch (err) {
       errBox.textContent = err.message;
@@ -2214,21 +2397,31 @@ function initAuthEvents() {
   initAuthEvents();
   initEvents();
   const initParams = new URLSearchParams(window.location.search);
-  if (initParams.get("code")) {
-    sessionStorage.setItem(SS_PENDING_OAUTH_CODE, initParams.get("code"));
+  const justConnectedGoogle = initParams.get("google_connected") === "1";
+  const needsGoogleSetup = initParams.get("google_setup_needed") === "1";
+  if (justConnectedGoogle || needsGoogleSetup) {
     window.history.replaceState({}, document.title, window.location.pathname);
   }
+  state.token = localStorage.getItem(LS_TOKEN_KEY) || "";
+
   if (!state.token) {
     showAuthScreen("");
+    if (needsGoogleSetup) {
+      openGoogleOAuthSetupModal();
+    }
     return;
   }
   try {
     const me = await api("/api/auth/me");
     showAppShellForUser(me.user);
     showCreateView();
-    await completePendingOAuthCallbackIfPresent();
     await loadSettings();
     await refreshProjectList();
+    if (justConnectedGoogle) {
+      toast(`🎉 Đã đăng nhập bằng Google (${me.user.email}) & đồng bộ gói AI của bạn!`);
+    } else if (needsGoogleSetup) {
+      openGoogleOAuthSetupModal();
+    }
   } catch {
     setAuthToken("");
     showAuthScreen("");

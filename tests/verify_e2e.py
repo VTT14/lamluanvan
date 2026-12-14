@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
 import backend.agents.orchestrator as orch_mod
+import backend.main as main_mod
 from api.index import app as vercel_app
 from backend.agents.analyst_agent import BatchExtractionSchema, ExtractedItem
 from backend.agents.pm_agent import GeneratedOutlineSchema, OutlineChapter, OutlineSubSection
@@ -157,6 +158,7 @@ def run_verification() -> None:
     member_email = f"member_{suffix}@test.local"
     admin_id = ""
     member_id = ""
+    google_user_id = ""
     proj_id = ""
 
     with TestClient(vercel_app) as client:
@@ -225,6 +227,43 @@ def run_verification() -> None:
             r_sw_fail = client.post("/api/settings/switch-provider", headers=mem_hdr, json={"provider": "claude"})
             assert r_sw_fail.status_code == 400
             print("[OK] Cô lập khóa 100%, tắt fallback server, mở trần Token (0) & chuyển nhanh đa gói AI trả phí theo tài khoản hoạt động chuẩn.")
+
+            # 3B. Kiểm tra Đăng nhập 1 chạm bằng Tài khoản Google (SSO + tự dò Project Google AI Pro đã trả phí, không cần nhập API Key)
+            orig_userinfo = main_mod.fetch_google_userinfo
+            orig_discover = main_mod.discover_user_google_ai_projects
+            try:
+                main_mod.fetch_google_userinfo = lambda tok: {
+                    "sub": f"gsub_{suffix}",
+                    "email": f"gpro_{suffix}@gmail.com",
+                    "name": "Người Dùng Google AI Pro",
+                    "picture": "",
+                }
+                main_mod.discover_user_google_ai_projects = lambda tok: [
+                    {
+                        "project_id": "gen-lang-client-paid-pro",
+                        "name": "Google AI Pro Paid Project",
+                        "billing_enabled": True,
+                        "is_genai_named": True,
+                    }
+                ]
+                r_glogin = client.post(
+                    "/api/auth/google/token",
+                    json={"access_token": "MOCK_USER_GOOGLE_OAUTH_ACCESS_TOKEN", "expires_in": 3600},
+                )
+                assert r_glogin.status_code == 200, r_glogin.text
+                g_jwt = r_glogin.json()["token"]
+                google_user_id = r_glogin.json()["user"]["id"]
+                g_hdr = {"Authorization": f"Bearer {g_jwt}"}
+
+                g_set = client.get("/api/settings", headers=g_hdr).json()
+                assert g_set["google_oauth_connected"] is True
+                assert g_set["google_user_project_id"] == "gen-lang-client-paid-pro"
+                assert g_set["has_personal_key"] is True, "Google OAuth with paid project must work WITHOUT manual API key!"
+                assert "google_oauth_access_token" not in g_set, "Raw Google OAuth token must not leak to browser!"
+                print("[OK] Đăng nhập bằng Google tự động tạo/vào tài khoản & kết nối thẳng Project Google AI trả phí (0 API Key).")
+            finally:
+                main_mod.fetch_google_userinfo = orig_userinfo
+                main_mod.discover_user_google_ai_projects = orig_discover
 
             # 4. Tạo dự án thuộc về User + kiểm tra luồng 5 phòng ban & phân quyền cô lập
             r_create = client.post(
@@ -310,6 +349,8 @@ def run_verification() -> None:
                     pass
                 delete_project(proj_id)
                 shutil.rmtree(UPLOADS_DIR / proj_id, ignore_errors=True)
+            if google_user_id:
+                delete_user_by_id(google_user_id)
             if member_id:
                 delete_user_by_id(member_id)
             if admin_id:

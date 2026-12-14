@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <!-- AUTH SCREEN (LOGIN / REGISTER) -->
@@ -18,6 +19,17 @@
         <h1>ScholarStudio <span class="brand-pro">PRO</span></h1>
         <p>Hệ thống Đa Tác tử AI Viết Báo cáo & Luận văn Chuyên nghiệp</p>
       </div>
+
+      <!-- 1-CLICK GOOGLE SIGN-IN (SSO + AUTO PAID AI SYNC) -->
+      <div class="google-sso-box">
+        <button id="btnGoogleSsoAuth" type="button" class="btn-google-sso">
+          <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+          <span>Đăng nhập bằng Google (Dùng ngay Gói AI Trả phí)</span>
+        </button>
+        <div class="google-sso-hint">Đăng nhập 1 chạm bằng Gmail — tự động kết nối gói Google AI Pro / Cloud đã trả phí và đồng bộ mọi gói AI của bạn.</div>
+      </div>
+
+      <div class="auth-or-divider"><span>hoặc đăng nhập bằng Email</span></div>
 
       <div class="auth-tabs">
         <button id="tabAuthLogin" type="button" class="auth-tab active">Đăng nhập</button>
@@ -473,8 +485,9 @@
         <div class="page-header">
           <div>
             <h1>🛡️ Quản trị Hệ thống & Phân quyền Người dùng</h1>
-            <p class="subtitle">Quản lý danh sách tài khoản, cấp/hạ quyền Admin, khóa hoặc mở khóa người dùng và theo dõi thống kê toàn hệ thống.</p>
+            <p class="subtitle">Quản lý danh sách tài khoản, cấu hình Đăng nhập Google OAuth cho toàn hệ thống và theo dõi thống kê.</p>
           </div>
+          <button id="btnAdminGoogleOAuthCfg" type="button" class="btn btn-primary btn-sm">🔵 Cấu hình Google Sign-In (OAuth)</button>
         </div>
 
         <div class="kpi-grid">
@@ -541,20 +554,14 @@
     <div class="modal-card modal-api-pro">
       <div class="modal-header">
         <div>
-          <h2>⚡ Kết nối Tài khoản & Gói AI Đã Thanh Toán Của Bạn</h2>
-          <p class="muted-sm">Đăng nhập OAuth 1-Chạm hoặc gắn trực tiếp các gói AI trả phí vào tài khoản của bạn. Sau khi lưu, bạn đăng nhập ở bất kỳ đâu cũng chọn dùng được ngay mọi gói AI đã thanh toán mà không bị giới hạn Token.</p>
+          <h2>⚡ Kết nối Tài khoản Google & Gói AI Đã Thanh Toán Của Bạn</h2>
+          <p class="muted-sm">Đăng nhập bằng tài khoản Google để dùng trực tiếp gói Google AI Pro / Cloud đã thanh toán của bạn (không cần nhập API Key), hoặc gắn thêm các gói trả phí khác (GPT, Claude) theo tài khoản của bạn.</p>
         </div>
         <button id="btnCloseSettings" class="btn-icon">✕</button>
       </div>
       <div class="modal-body">
-        <!-- 1-CLICK OAUTH AI ACCOUNT LOGIN -->
-        <div class="oauth-oneclick-box">
-          <div class="oauth-oneclick-info">
-            <div class="oauth-oneclick-title">🔐 Đăng nhập Tài khoản AI 1-Chạm (OAuth — Hỗ trợ Sign in with Google)</div>
-            <div class="oauth-oneclick-desc">Không cần tạo hay copy API Key thủ công: đăng nhập thẳng vào tài khoản <strong>OpenRouter</strong> đã nạp Credit của bạn để dùng chung <strong>Google Gemini 4, OpenAI GPT-6.2, Claude 5.5, DeepSeek V4</strong> không giới hạn Token.</div>
-          </div>
-          <button id="btnOAuthOpenRouterTop" type="button" class="btn btn-primary btn-sm">🔐 Đăng nhập OAuth 1-Chạm</button>
-        </div>
+        <!-- 1-CLICK GOOGLE ACCOUNT OAUTH CONNECTION -->
+        <div id="googleOAuthTopBox" class="oauth-oneclick-box"></div>
 
         <input id="setProvider" type="hidden" value="gemini" />
         <div class="provider-cards-grid provider-cards-7">
@@ -611,14 +618,14 @@
         <div id="cfgGemini" class="provider-box">
           <div class="form-group">
             <div class="label-row">
-              <label for="setGeminiKey">Khóa kết nối Google AI Pro / Gemini API <span class="muted-sm">(AQ.... hoặc AIzaSy...)</span></label>
-              <a href="https://aistudio.google.com/apikey" target="_blank" class="api-help-link">Quản lý Key & Billing Google AI ↗</a>
+              <label for="setGeminiKey">Khóa Gemini API thủ công <span class="muted-sm">(Tùy chọn — Bỏ trống nếu đã Đăng nhập bằng Google ở trên)</span></label>
+              <a href="https://aistudio.google.com/" target="_blank" class="api-help-link">Mở Google AI Studio (Nhận Credit gói Pro) ↗</a>
             </div>
             <div class="secret-input-wrap">
-              <input id="setGeminiKey" type="password" placeholder="Dán mã AQ.... hoặc AIzaSy... từ gói Google AI của bạn" autocomplete="off" />
+              <input id="setGeminiKey" type="password" placeholder="Bỏ trống nếu dùng Đăng nhập Google, hoặc dán mã AQ.... / AIzaSy..." autocomplete="off" />
               <button type="button" class="btn-eye" data-toggle-secret="setGeminiKey" title="Hiện / Ẩn khóa API">👁️</button>
             </div>
-            <small class="muted-sm" style="font-size:11.5px;">💡 <strong>Lưu ý chính sách Google:</strong> Gói chat web <em>Google One AI Pro</em> trên <code>gemini.google.com</code> bị Google khóa riêng, không mở qua OAuth web bên thứ 3. Để chạy không giới hạn token qua API, hãy bật <strong>Cloud Billing / Paid Tier</strong> tại <a href="https://aistudio.google.com/apikey" target="_blank">Google AI Studio</a> (có thể tận dụng khoản Cloud Credit tặng kèm của gói Pro) hoặc bấm <strong>Đăng nhập OAuth 1-Chạm</strong> phía trên.</small>
+            <small class="muted-sm" style="font-size:11.5px;">💡 <strong>Dành cho chủ gói Google AI Pro:</strong> Gói Google AI Pro tặng sẵn <strong>$10/tháng Google Cloud Credit</strong>. Hãy mở <a href="https://aistudio.google.com/" target="_blank">Google AI Studio</a> bằng Gmail của bạn, bấm <em>"Claim monthly credits"</em> 1 lần, sau đó chỉ cần <strong>Đăng nhập bằng Google</strong> ở hộp phía trên là chạy trực tiếp không giới hạn Token (không cần copy Key).</small>
             <small id="envGeminiHint" class="hint-green hidden"></small>
           </div>
           <div class="form-grid-2">
@@ -650,7 +657,7 @@
               <input id="setOpenAIKey" type="password" placeholder="sk-proj-..." autocomplete="off" />
               <button type="button" class="btn-eye" data-toggle-secret="setOpenAIKey" title="Hiện / Ẩn khóa API">👁️</button>
             </div>
-            <small class="muted-sm" style="font-size:11.5px;">💡 <strong>Lưu ý chính sách OpenAI:</strong> Gói chat <em>ChatGPT Plus</em> trên <code>chatgpt.com</code> tách biệt với API; hãy dùng khóa từ tài khoản đã thanh toán Credit tại <a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank">OpenAI Platform Billing</a> hoặc dùng <strong>Đăng nhập OAuth 1-Chạm</strong> phía trên.</small>
+            <small class="muted-sm" style="font-size:11.5px;">💡 Gắn khóa từ tài khoản đã thanh toán tại <a href="https://platform.openai.com/api-keys" target="_blank">OpenAI Platform</a> một lần duy nhất — khóa sẽ tự đồng bộ theo tài khoản đăng nhập Google của bạn.</small>
           </div>
           <div class="form-group">
             <label for="setOpenAIBase">API Endpoint (Mặc định OpenAI hoặc cổng Azure/Enterprise riêng)</label>
@@ -770,14 +777,10 @@
 
         <!-- OPENROUTER -->
         <div id="cfgOpenRouter" class="provider-box hidden">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;">
-            <span style="font-size:12.5px;color:#1e3a8a;">🔐 <strong>Khuyên dùng:</strong> Bấm đăng nhập OAuth để tự động lấy khóa & kiểm tra ví Paid Credit từ tài khoản của bạn.</span>
-            <button id="btnOAuthOpenRouterBox" type="button" class="btn btn-primary btn-sm">🔐 Đăng nhập OAuth OpenRouter / Google</button>
-          </div>
           <div class="form-group">
             <div class="label-row">
-              <label for="setOpenRouterKey">Hoặc dán trực tiếp Khóa OpenRouter Trả phí</label>
-              <a href="https://openrouter.ai/credits" target="_blank" class="api-help-link">Kiểm tra Số dư Paid Credits ↗</a>
+              <label for="setOpenRouterKey">Khóa OpenRouter Trả phí (Tùy chọn)</label>
+              <a href="https://openrouter.ai/keys" target="_blank" class="api-help-link">Quản lý Key OpenRouter ↗</a>
             </div>
             <div class="secret-input-wrap">
               <input id="setOpenRouterKey" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
@@ -919,6 +922,57 @@
       <div class="modal-footer">
         <button id="btnTestAI" type="button" class="btn btn-outline">🔌 Kiểm tra kết nối gói AI</button>
         <button id="btnSaveSettings" type="button" class="btn btn-primary">💾 Lưu cấu hình gói AI</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 1-TIME ADMIN GOOGLE OAUTH SETUP MODAL -->
+  <div id="modalGoogleSetup" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:600px;width:95%;">
+      <div class="modal-header">
+        <div>
+          <h2>🔵 Thiết lập Đăng nhập bằng Google cho Website (1 lần duy nhất)</h2>
+          <p class="muted-sm">Để Google cho phép hiện cửa sổ <em>"Sign in with Google"</em> trên tên miền của bạn, chủ website chỉ cần gắn <strong>Google OAuth Client ID</strong> một lần duy nhất dưới đây (không cần deploy lại Vercel).</p>
+        </div>
+        <button id="btnCloseGoogleSetup" type="button" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.55;color:#1e293b;">
+          <div><strong>Bước 1:</strong> Mở <a href="https://console.cloud.google.com/apis/credentials" target="_blank" style="color:#2563eb;font-weight:600;">Google Cloud Credentials ↗</a> → bấm <strong>+ Create Credentials → OAuth client ID</strong> (chọn loại <em>Web application</em>).</div>
+          <div style="margin-top:6px;"><strong>Bước 2:</strong> Thêm đúng 2 đường dẫn của web bạn vào cấu hình của Google:</div>
+          <div style="margin-top:5px;">
+            <span class="muted-sm">Authorized JavaScript origins:</span>
+            <div style="display:flex;gap:6px;align-items:center;margin-top:2px;">
+              <input id="gSetupOriginUrl" type="text" readonly style="font-size:12px;background:#fff;" />
+              <button type="button" class="btn btn-outline btn-sm" data-copy-target="gSetupOriginUrl">📋 Copy</button>
+            </div>
+          </div>
+          <div style="margin-top:6px;">
+            <span class="muted-sm">Authorized redirect URIs:</span>
+            <div style="display:flex;gap:6px;align-items:center;margin-top:2px;">
+              <input id="gSetupRedirectUrl" type="text" readonly style="font-size:12px;background:#fff;" />
+              <button type="button" class="btn btn-outline btn-sm" data-copy-target="gSetupRedirectUrl">📋 Copy</button>
+            </div>
+          </div>
+          <div style="margin-top:6px;" class="muted-sm">💡 Nhớ bật <em>Cloud Resource Manager API</em> & <em>Cloud Billing API</em> trong Google Cloud của chủ web nếu muốn hệ thống tự dò danh sách Project cho người đăng nhập.</div>
+        </div>
+
+        <div class="form-group">
+          <label for="inpGoogleClientId">Google OAuth Client ID <span class="req">*</span></label>
+          <input id="inpGoogleClientId" type="text" placeholder="1234567890-abcdefg.apps.googleusercontent.com" autocomplete="off" />
+        </div>
+        <div class="form-group">
+          <label for="inpGoogleClientSecret">Google OAuth Client Secret <span class="muted-sm">(Khuyên nhập để tự động gia hạn phiên vĩnh viễn)</span></label>
+          <div class="secret-input-wrap">
+            <input id="inpGoogleClientSecret" type="password" placeholder="GOCSPX-..." autocomplete="off" />
+            <button type="button" class="btn-eye" data-toggle-secret="inpGoogleClientSecret" title="Hiện / Ẩn">👁️</button>
+          </div>
+        </div>
+        <div id="gSetupErrorBox" class="test-result err hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnCancelGoogleSetup" type="button" class="btn btn-outline">Đóng</button>
+        <button id="btnSaveGoogleSetup" type="button" class="btn btn-primary">💾 Lưu & Kích hoạt Đăng nhập Google</button>
       </div>
     </div>
   </div>

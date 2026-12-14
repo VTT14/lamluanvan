@@ -10,10 +10,16 @@ from typing import Any, Type, TypeVar
 
 import httpx
 from google import genai
+from google.oauth2.credentials import Credentials as GoogleOAuthCredentials
 from openai import OpenAI
 from pydantic import BaseModel
 
-from backend.database import IS_SERVERLESS, get_settings
+from backend.database import IS_SERVERLESS, get_settings, save_user_settings
+from backend.google_oauth import (
+    discover_user_google_ai_projects,
+    ensure_gemini_service_enabled,
+    refresh_google_access_token,
+)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -30,33 +36,75 @@ class LLMConfigurationError(RuntimeError):
     """Raised when API credentials or provider settings are missing or invalid."""
 
 
+class _GoogleUserOAuth(httpx.Auth):
+    """Injects the logged-in user's Google OAuth Bearer token and billing project header (`x-goog-user-project`)."""
+
+    def __init__(self, access_token: str, user_project_id: str = "") -> None:
+        self.access_token = access_token
+        self.user_project_id = user_project_id
+
+    def auth_flow(self, request: httpx.Request):
+        request.headers.pop("x-goog-api-key", None)
+        request.headers["Authorization"] = f"Bearer {self.access_token}"
+        if self.user_project_id:
+            request.headers["x-goog-user-project"] = self.user_project_id
+        yield request
+
+
 PROVIDER_CATALOG: list[tuple[str, str, str, str]] = [
     ("gemini", "gemini_api_key", "Google Gemini Paid", "✨"),
     ("openai", "openai_api_key", "OpenAI GPT Paid", "🤖"),
     ("claude", "claude_api_key", "Anthropic Claude Paid", "🧠"),
-    ("openrouter", "openrouter_api_key", "Tài khoản AI Đa Hãng (OAuth)", "🌐"),
     ("deepseek", "deepseek_api_key", "DeepSeek Paid", "🐋"),
     ("groq", "groq_api_key", "Groq Cloud Dev", "⚡"),
+    ("openrouter", "openrouter_api_key", "OpenRouter Paid", "🌐"),
 ]
 
 
+def _has_google_oauth_ai_ready(s: dict[str, Any]) -> bool:
+    has_tok = bool(str(s.get("google_oauth_access_token") or "").strip() or str(s.get("google_oauth_refresh_token") or "").strip())
+    has_proj = bool(str(s.get("google_user_project_id") or "").strip())
+    return has_tok and has_proj
+
+
 def list_connected_providers(settings: dict[str, Any]) -> list[dict[str, Any]]:
-    """Returns every paid AI provider or custom subscription profile connected to this user's account."""
+    """Returns every paid AI provider or Google OAuth subscription connected to this user's account."""
     s = settings or {}
     active_prov = str(s.get("provider") or "gemini").strip().lower()
     active_cus_id = str(s.get("active_custom_id") or "").strip()
     connected: list[dict[str, Any]] = []
 
+    google_oauth_ready = _has_google_oauth_ai_ready(s)
+    gemini_key = str(s.get("gemini_api_key") or "").strip()
+    if google_oauth_ready or gemini_key:
+        g_email = str(s.get("google_oauth_email") or "").strip()
+        g_proj = str(s.get("google_user_project_id") or "").strip()
+        if google_oauth_ready and not gemini_key:
+            g_label = f"Google AI ({g_email or g_proj})"
+            g_icon = "🔵"
+        else:
+            g_label = "Google Gemini Paid"
+            g_icon = "✨"
+        connected.append(
+            {
+                "provider": "gemini",
+                "custom_id": "",
+                "label": g_label,
+                "icon": g_icon,
+                "is_active": active_prov == "gemini",
+            }
+        )
+
     for pid, key_field, label, icon in PROVIDER_CATALOG:
+        if pid == "gemini":
+            continue
         key_val = str(s.get(key_field) or "").strip()
         if key_val:
-            oauth_lbl = str(s.get("connected_oauth_label") or "").strip() if pid == "openrouter" else ""
-            disp = f"{label} ({oauth_lbl})" if oauth_lbl else label
             connected.append(
                 {
                     "provider": pid,
                     "custom_id": "",
-                    "label": disp,
+                    "label": label,
                     "icon": icon,
                     "is_active": active_prov == pid,
                 }
@@ -124,8 +172,12 @@ def has_personal_ai_connection(settings: dict[str, Any]) -> bool:
         c_url = str(target.get("base_url") or "").strip()
         return bool(c_key or ("localhost" in c_url or "127.0.0.1" in c_url))
 
+    if prov == "gemini":
+        if str(s.get("gemini_api_key") or "").strip():
+            return True
+        return _has_google_oauth_ai_ready(s)
+
     key_map = {
-        "gemini": "gemini_api_key",
         "openai": "openai_api_key",
         "claude": "claude_api_key",
         "deepseek": "deepseek_api_key",
@@ -325,6 +377,62 @@ class LLMGateway:
             return self.settings.get("ollama_model") or "qwen3.8:27b"
         return "mock-model"
 
+    def _resolve_google_oauth_session(self) -> tuple[str, str] | None:
+        """Returns (fresh_access_token, user_gcp_project_id) if the user logged in via Google OAuth."""
+        if self.custom_profile is not None:
+            return None
+        access_tok = str(self.settings.get("google_oauth_access_token") or "").strip()
+        refresh_tok = str(self.settings.get("google_oauth_refresh_token") or "").strip()
+        if not access_tok and not refresh_tok:
+            return None
+
+        try:
+            expires_at = int(float(self.settings.get("google_oauth_expires_at") or 0))
+        except Exception:
+            expires_at = 0
+
+        uid = str(self.settings.get("_user_id") or "").strip()
+        if refresh_tok and (not access_tok or (expires_at > 0 and time.time() >= expires_at - 120)):
+            refreshed = refresh_google_access_token(refresh_tok)
+            access_tok = refreshed["access_token"]
+            new_exp = str(refreshed["expires_at"])
+            self.settings["google_oauth_access_token"] = access_tok
+            self.settings["google_oauth_expires_at"] = new_exp
+            if uid:
+                save_user_settings(
+                    uid,
+                    {
+                        "google_oauth_access_token": access_tok,
+                        "google_oauth_expires_at": new_exp,
+                    },
+                )
+
+        if not access_tok:
+            return None
+
+        proj_id = str(self.settings.get("google_user_project_id") or "").strip()
+        if not proj_id:
+            discovered = discover_user_google_ai_projects(access_tok)
+            if discovered:
+                proj_id = discovered[0]["project_id"]
+                has_bill = "true" if discovered[0].get("billing_enabled") else "false"
+                self.settings["google_user_project_id"] = proj_id
+                if uid:
+                    save_user_settings(
+                        uid,
+                        {
+                            "google_user_project_id": proj_id,
+                            "google_projects_json": json.dumps(discovered, ensure_ascii=False),
+                            "google_billing_enabled": has_bill,
+                        },
+                    )
+        if not proj_id:
+            raise LLMConfigurationError(
+                "Tài khoản Google của bạn chưa có Project kích hoạt Google AI / Cloud Credit. "
+                "Hãy mở https://aistudio.google.com bằng đúng tài khoản Gmail này để nhận $10/tháng Credit của gói Google AI Pro (hoặc tạo 1 Project), sau đó bấm 'Đồng bộ lại từ Google'."
+            )
+        return access_tok, proj_id
+
     def _get_gemini_key(self) -> str:
         if self.custom_profile is not None:
             key = str(self.custom_profile.get("api_key") or "").strip()
@@ -335,11 +443,32 @@ class LLMGateway:
                 key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
         if not key:
             raise LLMConfigurationError(
-                "Tài khoản của bạn chưa nhập khóa API Google Gemini. Vui lòng mở 'Cấu hình Gói AI của bạn' để gắn khóa riêng."
+                "Tài khoản của bạn chưa đăng nhập kết nối Google AI hoặc chưa nhập khóa Gemini. Vui lòng bấm 'Đăng nhập bằng Google' để dùng gói Google AI của bạn."
             )
         return key
 
-    def _get_gemini_client(self) -> genai.Client:
+    def _get_gemini_client(self, force_vertex: bool = False) -> genai.Client:
+        # Ưu tiên khóa API riêng nếu người dùng chủ động dán; nếu không có khóa tay thì chạy thẳng bằng phiên Đăng nhập Google OAuth của họ!
+        has_manual_key = (
+            bool(str(self.custom_profile.get("api_key") or "").strip())
+            if self.custom_profile is not None
+            else bool((self.settings.get("gemini_api_key") or "").strip())
+        )
+        if not has_manual_key:
+            oauth_sess = self._resolve_google_oauth_session()
+            if oauth_sess is not None:
+                access_tok, proj_id = oauth_sess
+                if force_vertex:
+                    creds = GoogleOAuthCredentials(token=access_tok, quota_project_id=proj_id)
+                    return genai.Client(
+                        vertexai=True,
+                        project=proj_id,
+                        location="global",
+                        credentials=creds,
+                    )
+                ensure_gemini_service_enabled(access_tok, proj_id)
+                hc = httpx.Client(auth=_GoogleUserOAuth(access_tok, proj_id), timeout=36.0)
+                return genai.Client(api_key="GOOGLE_OAUTH_SESSION", http_options={"httpx_client": hc})
         return genai.Client(api_key=self._get_gemini_key())
 
     def _get_claude_key_and_url(self) -> tuple[str, str]:
@@ -608,6 +737,14 @@ class LLMGateway:
                         return (interaction.output_text or "").strip()
                     except Exception as exc:
                         last_exc = exc
+                        err_s = str(exc)
+                        if ("SERVICE_DISABLED" in err_s or "generativelanguage.googleapis.com" in err_s) and not (self.settings.get("gemini_api_key") or "").strip():
+                            try:
+                                v_client = self._get_gemini_client(force_vertex=True)
+                                interaction = v_client.interactions.create(**kwargs)
+                                return (interaction.output_text or "").strip()
+                            except Exception as v_exc:
+                                last_exc = v_exc
                         if self._is_transient_overload(exc):
                             time.sleep(1.0)
                             continue
@@ -685,6 +822,15 @@ class LLMGateway:
                         return schema_model.model_validate_json(raw_json)
                     except Exception as exc:
                         last_exc = exc
+                        err_s = str(exc)
+                        if ("SERVICE_DISABLED" in err_s or "generativelanguage.googleapis.com" in err_s) and not (self.settings.get("gemini_api_key") or "").strip():
+                            try:
+                                v_client = self._get_gemini_client(force_vertex=True)
+                                interaction = v_client.interactions.create(**kwargs)
+                                raw_json = _strip_json_fences(interaction.output_text or "{}")
+                                return schema_model.model_validate_json(raw_json)
+                            except Exception as v_exc:
+                                last_exc = v_exc
                         if self._is_transient_overload(exc):
                             time.sleep(1.0)
                             continue
@@ -747,11 +893,26 @@ class LLMGateway:
         excluded_tokens = ("embed", "tts", "whisper", "orpheus", "moderation", "guard", "safeguard", "dall-e", "imagen", "audio", "transcribe", "veo", "lyria", "banana", "robotics")
 
         if self.provider == "gemini":
-            key = self._get_gemini_key()
+            has_manual_key = (
+                bool(str(self.custom_profile.get("api_key") or "").strip())
+                if self.custom_profile is not None
+                else bool((self.settings.get("gemini_api_key") or "").strip())
+            )
+            hdrs_gem: dict[str, str] = {}
+            if not has_manual_key:
+                oauth_sess = self._resolve_google_oauth_session()
+                if oauth_sess is not None:
+                    access_tok, proj_id = oauth_sess
+                    hdrs_gem = {"Authorization": f"Bearer {access_tok}"}
+                    if proj_id:
+                        hdrs_gem["x-goog-user-project"] = proj_id
+            if not hdrs_gem:
+                hdrs_gem = {"x-goog-api-key": self._get_gemini_key()}
+
             with httpx.Client(timeout=12.0) as client:
                 r = client.get(
                     "https://generativelanguage.googleapis.com/v1beta/models",
-                    headers={"x-goog-api-key": key},
+                    headers=hdrs_gem,
                 )
                 if r.status_code >= 400:
                     raise RuntimeError(f"Không thể quét danh sách model Gemini (HTTP {r.status_code}): {r.text[:160]}")
@@ -845,6 +1006,21 @@ class LLMGateway:
                         "label": bal_str,
                         "summary": f"✓ Ví DeepSeek Paid ({bal_str})" if avail else "⚠️ Số dư ví DeepSeek đã hết — vui lòng nạp thêm để chạy không giới hạn.",
                     }
+
+        if self.provider == "gemini" and self.custom_profile is None and not (self.settings.get("gemini_api_key") or "").strip():
+            g_email = str(self.settings.get("google_oauth_email") or "").strip()
+            g_proj = str(self.settings.get("google_user_project_id") or "").strip()
+            g_bill = str(self.settings.get("google_billing_enabled") or "false").lower() == "true"
+            return {
+                "tier": "paid" if g_bill else "free_warning",
+                "is_paid": g_bill,
+                "label": f"{g_email} ({g_proj})",
+                "summary": (
+                    f"✓ Đang chạy trực tiếp trên Gói Google AI Trả phí của {g_email} (Project: {g_proj} — Paid Billing kích hoạt)"
+                    if g_bill
+                    else f"⚠️ Project '{g_proj}' của {g_email} chưa bật Paid Billing / $10 Google AI Pro Credit — hãy bật trên Google AI Studio để không bị giới hạn."
+                ),
+            }
 
         return {
             "tier": "paid",

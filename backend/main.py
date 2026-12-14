@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Any, List, Optional
 
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -55,6 +57,7 @@ from backend.database import (
     list_sections,
     list_sources,
     restore_project_snapshot,
+    save_settings,
     save_user_settings,
     sync_sections_from_outline,
     touch_user_login,
@@ -62,6 +65,15 @@ from backend.database import (
     update_section_by_key,
     update_source,
     update_user_admin,
+)
+from backend.google_oauth import (
+    build_google_authorize_url,
+    discover_user_google_ai_projects,
+    ensure_gemini_service_enabled,
+    exchange_google_code,
+    fetch_google_userinfo,
+    get_google_client_config,
+    refresh_google_access_token,
 )
 from backend.llm_gateway import (
     LLMGateway,
@@ -114,6 +126,7 @@ class SettingsPayload(BaseModel):
     allow_model_fallback: str = "false"
     connected_oauth_label: str | None = None
     account_tier_status: str | None = None
+    google_user_project_id: str | None = None
     gemini_api_key: str | None = None
     gemini_fast_model: str = "gemini-4-hydrogen"
     gemini_deep_model: str = "gemini-4-carbon"
@@ -148,6 +161,16 @@ class OpenRouterOAuthExchangePayload(BaseModel):
 class SwitchProviderPayload(BaseModel):
     provider: str
     active_custom_id: str | None = None
+
+
+class GoogleOAuthConfigPayload(BaseModel):
+    client_id: str
+    client_secret: str = ""
+
+
+class GoogleTokenLoginPayload(BaseModel):
+    access_token: str
+    expires_in: int = 3500
 
 
 class SampleChoicePayload(BaseModel):
@@ -257,13 +280,85 @@ def _build_bundle(project_id: str) -> dict[str, Any]:
 
 def _merge_user_runtime_settings(user: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
     merged = get_user_settings(user["id"])
+    protected_oauth_keys = {
+        "google_oauth_access_token",
+        "google_oauth_refresh_token",
+        "google_oauth_expires_at",
+    }
     if override:
         for k, v in override.items():
+            if k in protected_oauth_keys:
+                continue
             if v is not None and v != "":
                 merged[k] = v
-    # Bắt buộc 100% mọi tài khoản sử dụng gói AI cá nhân đã kết nối của riêng họ (tắt hoàn toàn fallback key chung của hệ thống)
+    merged["_user_id"] = user["id"]
     merged["_allow_env_fallback"] = False
     return merged
+
+
+def _resolve_request_origin(request: Request) -> str:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+    return f"{proto}://{host}"
+
+
+def _finalize_google_login_and_ai_sync(
+    g_info: dict[str, Any],
+    access_token: str,
+    refresh_token: str,
+    expires_at: int,
+    link_user_id: str = "",
+) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
+    """Resolves or creates the ScholarStudio user for this Google account and auto-connects their paid Google AI project."""
+    email = g_info["email"]
+    full_name = g_info["name"]
+
+    user = get_user_by_id(link_user_id) if link_user_id else None
+    if not user:
+        user = get_user_by_email(email)
+    if user:
+        if not user.get("is_active", True):
+            raise HTTPException(status_code=403, detail="Tài khoản của bạn đã bị Quản trị viên tạm khóa.")
+        touch_user_login(user["id"])
+    else:
+        admin_email_env = (os.environ.get("ADMIN_EMAIL") or "").strip().lower()
+        is_first = count_users() == 0
+        role = "admin" if (is_first or (admin_email_env and email == admin_email_env)) else "user"
+        user = create_user(
+            user_id=uuid.uuid4().hex[:14],
+            email=email,
+            full_name=full_name,
+            password_hash=hash_password(secrets.token_urlsafe(32)),
+            role=role,
+        )
+
+    projects = discover_user_google_ai_projects(access_token)
+    existing_s = get_user_settings(user["id"])
+    prev_proj = str(existing_s.get("google_user_project_id") or "").strip()
+    matched_prev = next((p for p in projects if p["project_id"] == prev_proj), None)
+    chosen = matched_prev or (projects[0] if projects else None)
+
+    best_proj_id = chosen["project_id"] if chosen else ""
+    best_billing = bool(chosen.get("billing_enabled")) if chosen else False
+
+    settings_updates: dict[str, Any] = {
+        "provider": "gemini",
+        "pro_unlimited_mode": "true",
+        "max_output_tokens": "0",
+        "google_oauth_email": email,
+        "google_oauth_access_token": access_token,
+        "google_oauth_expires_at": str(expires_at),
+        "google_user_project_id": best_proj_id,
+        "google_projects_json": json.dumps(projects, ensure_ascii=False),
+        "google_billing_enabled": "true" if best_billing else "false",
+        "account_tier_status": "paid" if best_billing else ("no_project_warning" if not best_proj_id else "free_warning"),
+    }
+    if refresh_token:
+        settings_updates["google_oauth_refresh_token"] = refresh_token
+
+    save_user_settings(user["id"], settings_updates)
+    jwt_tok = create_access_token(user["id"], user["email"], user["role"])
+    return user, jwt_tok, projects
 
 
 # ==================== PUBLIC HEALTH & AUTH ROUTES ====================
@@ -328,6 +423,154 @@ def api_me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     return {"user": user, "db": get_db_info(), "is_serverless": IS_SERVERLESS}
 
 
+# ==================== GOOGLE SIGN-IN (SSO + USER-BILLED GOOGLE AI) ====================
+@app.get("/api/auth/google/config")
+def api_google_oauth_config(request: Request) -> dict[str, Any]:
+    cfg = get_google_client_config()
+    origin = _resolve_request_origin(request)
+    return {
+        "configured": cfg["configured"],
+        "client_id": cfg["client_id"],
+        "has_secret": cfg["has_secret"],
+        "scopes": cfg["scopes"],
+        "origin": origin,
+        "redirect_uri": f"{origin}/api/auth/google/callback",
+    }
+
+
+@app.post("/api/auth/google/config")
+def api_save_google_oauth_config(payload: GoogleOAuthConfigPayload, request: Request) -> dict[str, Any]:
+    cfg = get_google_client_config()
+    if cfg["configured"]:
+        tok = _extract_bearer_token(request)
+        decoded = decode_access_token(tok) if tok else None
+        caller = get_user_by_id(str(decoded["sub"])) if (decoded and decoded.get("sub")) else None
+        if not caller or caller.get("role") != "admin":
+            raise HTTPException(
+                status_code=403,
+                detail="Chỉ Quản trị viên (Admin) mới được phép thay đổi cấu hình Google OAuth của hệ thống.",
+            )
+
+    cid = payload.client_id.strip()
+    csec = payload.client_secret.strip()
+    if not cid or ".apps.googleusercontent.com" not in cid:
+        raise HTTPException(
+            status_code=400,
+            detail="Google Client ID không hợp lệ (phải có đuôi .apps.googleusercontent.com).",
+        )
+    updates: dict[str, Any] = {"google_oauth_client_id": cid}
+    if csec:
+        updates["google_oauth_client_secret"] = csec
+    save_settings(updates)
+    new_cfg = get_google_client_config()
+    return {
+        "ok": True,
+        "configured": new_cfg["configured"],
+        "client_id": new_cfg["client_id"],
+        "has_secret": new_cfg["has_secret"],
+    }
+
+
+@app.get("/api/auth/google/login")
+def api_google_oauth_login(request: Request, link_token: str = "") -> Response:
+    cfg = get_google_client_config()
+    if not cfg["configured"] or not cfg["has_secret"]:
+        return RedirectResponse(url="/?google_setup_needed=1")
+
+    link_uid = ""
+    if link_token.strip():
+        decoded = decode_access_token(link_token.strip())
+        if decoded and decoded.get("sub"):
+            link_uid = str(decoded["sub"])
+
+    redirect_uri = f"{_resolve_request_origin(request)}/api/auth/google/callback"
+    state_jwt = create_access_token(
+        user_id=link_uid or "anon",
+        email="google_oauth_state",
+        role="oauth_state",
+        expires_seconds=900,
+    )
+    auth_url = build_google_authorize_url(redirect_uri=redirect_uri, state_token=state_jwt)
+    return RedirectResponse(url=auth_url)
+
+
+@app.get("/api/auth/google/callback")
+def api_google_oauth_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+) -> HTMLResponse:
+    if error:
+        return HTMLResponse(
+            f"<script>alert('Đăng nhập Google bị hủy hoặc từ chối: {error}'); window.location.replace('/');</script>"
+        )
+    state_payload = decode_access_token(state) if state else None
+    if not code or not state_payload or state_payload.get("role") != "oauth_state":
+        return HTMLResponse(
+            "<script>alert('Phiên xác thực Google không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.'); window.location.replace('/');</script>"
+        )
+
+    link_uid = str(state_payload.get("sub") or "")
+    if link_uid == "anon":
+        link_uid = ""
+
+    try:
+        redirect_uri = f"{_resolve_request_origin(request)}/api/auth/google/callback"
+        tok_data = exchange_google_code(code=code, redirect_uri=redirect_uri)
+        g_info = fetch_google_userinfo(tok_data["access_token"])
+        _, jwt_tok, _ = _finalize_google_login_and_ai_sync(
+            g_info=g_info,
+            access_token=tok_data["access_token"],
+            refresh_token=tok_data["refresh_token"],
+            expires_at=tok_data["expires_at"],
+            link_user_id=link_uid,
+        )
+        safe_jwt_json = json.dumps(jwt_tok)
+        return HTMLResponse(
+            f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Đang đăng nhập Google...</title></head>
+            <body><script>
+              localStorage.setItem("scholarstudio_jwt_v1", {safe_jwt_json});
+              window.location.replace("/?google_connected=1");
+            </script></body></html>"""
+        )
+    except Exception as exc:
+        err_json = json.dumps(f"Lỗi kết nối Google OAuth: {exc}")
+        return HTMLResponse(
+            f"<script>alert({err_json}); window.location.replace('/');</script>"
+        )
+
+
+@app.post("/api/auth/google/token")
+def api_google_token_login(payload: GoogleTokenLoginPayload, request: Request) -> dict[str, Any]:
+    """Handles Client-ID-only Google Identity Services popup sign-in & AI project auto-discovery."""
+    existing_jwt = _extract_bearer_token(request)
+    decoded = decode_access_token(existing_jwt) if existing_jwt else None
+    link_uid = str(decoded["sub"]) if (decoded and decoded.get("sub")) else ""
+
+    try:
+        g_info = fetch_google_userinfo(payload.access_token.strip())
+        expires_at = int(time.time() + max(300, int(payload.expires_in or 3500)))
+        user, jwt_tok, projects = _finalize_google_login_and_ai_sync(
+            g_info=g_info,
+            access_token=payload.access_token.strip(),
+            refresh_token="",
+            expires_at=expires_at,
+            link_user_id=link_uid,
+        )
+        return {
+            "ok": True,
+            "token": jwt_tok,
+            "user": user,
+            "projects": projects,
+            "db": get_db_info(),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 # ==================== ADMIN ROUTES ====================
 @app.get("/api/admin/overview")
 def api_admin_overview(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
@@ -371,12 +614,29 @@ def api_admin_delete_user(
     return {"ok": True}
 
 
+def _sanitize_settings_for_client(s: dict[str, Any]) -> dict[str, Any]:
+    out = dict(s)
+    has_g_tok = bool(
+        str(out.pop("google_oauth_access_token", "") or "").strip()
+        or str(out.pop("google_oauth_refresh_token", "") or "").strip()
+    )
+    out.pop("google_oauth_client_secret", None)
+    try:
+        g_projects = json.loads(out.get("google_projects_json") or "[]")
+    except Exception:
+        g_projects = []
+    out["google_oauth_connected"] = has_g_tok
+    out["google_projects"] = g_projects
+    return out
+
+
 # ==================== PER-USER AI SETTINGS & OAUTH ROUTES ====================
 @app.get("/api/settings")
 def api_get_settings(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     s = get_user_settings(user["id"])
+    clean = _sanitize_settings_for_client(s)
     return {
-        **s,
+        **clean,
         "is_serverless": IS_SERVERLESS,
         "has_env_gemini_key": False,
         "has_env_openai_key": False,
@@ -388,10 +648,88 @@ def api_get_settings(user: dict[str, Any] = Depends(get_current_user)) -> dict[s
 @app.post("/api/settings")
 def api_save_settings(payload: SettingsPayload, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     updates = payload.model_dump(exclude_none=True)
+    if updates.get("google_user_project_id"):
+        cur = get_user_settings(user["id"])
+        try:
+            projs = json.loads(cur.get("google_projects_json") or "[]")
+        except Exception:
+            projs = []
+        picked = next((p for p in projs if p.get("project_id") == updates["google_user_project_id"]), None)
+        if picked is not None:
+            updates["google_billing_enabled"] = "true" if picked.get("billing_enabled") else "false"
+            updates["account_tier_status"] = "paid" if picked.get("billing_enabled") else "free_warning"
+        if cur.get("google_oauth_access_token"):
+            ensure_gemini_service_enabled(cur["google_oauth_access_token"], updates["google_user_project_id"])
     saved = save_user_settings(user["id"], updates)
     return {
         "ok": True,
-        "settings": saved,
+        "settings": _sanitize_settings_for_client(saved),
+        "has_personal_key": has_personal_ai_connection(saved),
+        "connected_providers": list_connected_providers(saved),
+    }
+
+
+@app.post("/api/settings/google/sync-projects")
+def api_sync_google_projects(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    s = get_user_settings(user["id"])
+    access_tok = str(s.get("google_oauth_access_token") or "").strip()
+    refresh_tok = str(s.get("google_oauth_refresh_token") or "").strip()
+    if not access_tok and not refresh_tok:
+        raise HTTPException(status_code=400, detail="Bạn chưa đăng nhập liên kết Tài khoản Google.")
+    try:
+        expires_at = int(float(s.get("google_oauth_expires_at") or 0))
+    except Exception:
+        expires_at = 0
+    try:
+        if refresh_tok and (not access_tok or (expires_at > 0 and time.time() >= expires_at - 120)):
+            ref = refresh_google_access_token(refresh_tok)
+            access_tok = ref["access_token"]
+            save_user_settings(
+                user["id"],
+                {"google_oauth_access_token": access_tok, "google_oauth_expires_at": str(ref["expires_at"])},
+            )
+        projects = discover_user_google_ai_projects(access_tok)
+        prev_proj = str(s.get("google_user_project_id") or "").strip()
+        chosen = next((p for p in projects if p["project_id"] == prev_proj), None) or (projects[0] if projects else None)
+        best_id = chosen["project_id"] if chosen else ""
+        best_bill = bool(chosen.get("billing_enabled")) if chosen else False
+        saved = save_user_settings(
+            user["id"],
+            {
+                "google_user_project_id": best_id,
+                "google_projects_json": json.dumps(projects, ensure_ascii=False),
+                "google_billing_enabled": "true" if best_bill else "false",
+                "account_tier_status": "paid" if best_bill else ("no_project_warning" if not best_id else "free_warning"),
+            },
+        )
+        return {
+            "ok": True,
+            "projects": projects,
+            "settings": _sanitize_settings_for_client(saved),
+            "has_personal_key": has_personal_ai_connection(saved),
+            "connected_providers": list_connected_providers(saved),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/google/disconnect")
+def api_disconnect_google_oauth(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    saved = save_user_settings(
+        user["id"],
+        {
+            "google_oauth_email": "",
+            "google_oauth_access_token": "",
+            "google_oauth_refresh_token": "",
+            "google_oauth_expires_at": "0",
+            "google_user_project_id": "",
+            "google_projects_json": "[]",
+            "google_billing_enabled": "false",
+        },
+    )
+    return {
+        "ok": True,
+        "settings": _sanitize_settings_for_client(saved),
         "has_personal_key": has_personal_ai_connection(saved),
         "connected_providers": list_connected_providers(saved),
     }
@@ -407,7 +745,7 @@ def api_switch_provider(payload: SwitchProviderPayload, user: dict[str, Any] = D
     if not has_personal_ai_connection(candidate):
         raise HTTPException(
             status_code=400,
-            detail="Gói AI này chưa được kết nối trong tài khoản của bạn. Vui lòng gắn khóa hoặc đăng nhập OAuth trước.",
+            detail="Gói AI này chưa được kết nối trong tài khoản của bạn. Vui lòng đăng nhập Google hoặc gắn khóa trước.",
         )
     updates: dict[str, Any] = {"provider": candidate["provider"]}
     if payload.active_custom_id is not None:
@@ -415,7 +753,7 @@ def api_switch_provider(payload: SwitchProviderPayload, user: dict[str, Any] = D
     saved = save_user_settings(user["id"], updates)
     return {
         "ok": True,
-        "settings": saved,
+        "settings": _sanitize_settings_for_client(saved),
         "has_personal_key": has_personal_ai_connection(saved),
         "connected_providers": list_connected_providers(saved),
     }
