@@ -29,6 +29,8 @@ const state = {
   editingSectionKey: null,
   editingSourceId: null,
   projectSearch: "",
+  customProfiles: [],
+  activeCustomId: "",
 };
 
 function _userNs() {
@@ -225,16 +227,20 @@ async function loadSettings() {
     const oldGroq = new Set(["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]);
 
     $("setProvider").value = s.provider || "gemini";
+    $("setProUnlimited").checked = String(s.pro_unlimited_mode ?? "true") !== "false";
+    $("setAllowFallback").checked = String(s.allow_model_fallback ?? "false") === "true";
+    $("setMaxTokens").value = String(s.max_output_tokens ?? "16384");
+
     $("setGeminiKey").value = s.gemini_api_key || "";
-    $("setGeminiFast").value = s.gemini_fast_model || "gemini-3.5-flash-lite";
-    $("setGeminiDeep").value = s.gemini_deep_model || "gemini-4-hydrogen";
+    $("setGeminiFast").value = s.gemini_fast_model || "gemini-4-hydrogen";
+    $("setGeminiDeep").value = s.gemini_deep_model || "gemini-4-carbon";
     $("setOpenAIKey").value = s.openai_api_key || "";
     $("setOpenAIBase").value = s.openai_base_url || "https://api.openai.com/v1";
-    $("setOpenAIFast").value = upgradeModel(s.openai_fast_model, oldOpenAI, "gpt-6-luna");
-    $("setOpenAIDeep").value = upgradeModel(s.openai_deep_model, oldOpenAI, "gpt-6.2-sol");
+    $("setOpenAIFast").value = upgradeModel(s.openai_fast_model, oldOpenAI, "gpt-6.2-sol");
+    $("setOpenAIDeep").value = upgradeModel(s.openai_deep_model, oldOpenAI, "gpt-6.2-astra");
     $("setClaudeKey").value = s.claude_api_key || "";
-    $("setClaudeFast").value = upgradeModel(s.claude_fast_model, oldClaude, "claude-haiku-5-5");
-    $("setClaudeDeep").value = upgradeModel(s.claude_deep_model, oldClaude, "claude-sonnet-5-5");
+    $("setClaudeFast").value = upgradeModel(s.claude_fast_model, oldClaude, "claude-sonnet-5-5");
+    $("setClaudeDeep").value = upgradeModel(s.claude_deep_model, oldClaude, "claude-opus-5-5");
     $("setDeepSeekKey").value = s.deepseek_api_key || "";
     $("setDeepSeekFast").value = upgradeModel(s.deepseek_fast_model, oldDeepSeek, "deepseek-flash");
     $("setDeepSeekDeep").value = upgradeModel(s.deepseek_deep_model, oldDeepSeek, "deepseek-v4-pro");
@@ -242,25 +248,83 @@ async function loadSettings() {
     $("setGroqFast").value = upgradeModel(s.groq_fast_model, oldGroq, "openai/gpt-oss-20b");
     $("setGroqDeep").value = upgradeModel(s.groq_deep_model, oldGroq, "openai/gpt-oss-120b");
     $("setOpenRouterKey").value = s.openrouter_api_key || "";
-    $("setOpenRouterFast").value = s.openrouter_fast_model || "google/gemini-3.5-flash-lite";
+    $("setOpenRouterFast").value = s.openrouter_fast_model || "google/gemini-4-hydrogen";
     $("setOpenRouterDeep").value = s.openrouter_deep_model || "anthropic/claude-sonnet-5-5";
     $("setOllamaBase").value = s.ollama_base_url || "http://localhost:11434/v1";
     $("setOllamaModel").value = s.ollama_model || "qwen3.8:27b";
 
+    try {
+      state.customProfiles = JSON.parse(s.custom_providers_json || "[]");
+      if (!Array.isArray(state.customProfiles)) state.customProfiles = [];
+    } catch {
+      state.customProfiles = [];
+    }
+    if (!state.customProfiles.length) {
+      state.customProfiles = [
+        {
+          id: "cus_" + Date.now(),
+          name: "Gói AI Cá nhân 1",
+          protocol: "openai",
+          base_url: "https://api.openai.com/v1",
+          api_key: "",
+          fast_model: "gpt-6.2-sol",
+          deep_model: "gpt-6.2-astra",
+        },
+      ];
+    }
+    state.activeCustomId = s.active_custom_id || state.customProfiles[0].id;
+    renderCustomProfileSelector();
+
     $("envGeminiHint").classList.toggle("hidden", !serverS.has_env_gemini_key);
     updateProviderBoxes();
+    const activeCus = state.customProfiles.find((x) => x.id === state.activeCustomId);
     const badgeMap = {
-      gemini: "Gemini",
-      openai: "OpenAI",
-      claude: "Claude",
+      gemini: "Gemini Pro",
+      openai: "OpenAI GPT",
+      claude: "Claude Pro",
       deepseek: "DeepSeek",
       groq: "Groq",
       openrouter: "OpenRouter",
       ollama: "Ollama",
+      custom: activeCus?.name ? activeCus.name.slice(0, 12) : "Custom AI",
     };
     $("providerBadge").textContent = badgeMap[s.provider] || s.provider;
   } catch (e) {
     console.error(e);
+  }
+}
+
+function _saveCurrentCustomFormToMemory() {
+  const cur = state.customProfiles.find((x) => x.id === state.activeCustomId);
+  if (!cur) return;
+  cur.name = $("cusName").value.trim() || "Gói AI Cá nhân";
+  cur.protocol = $("cusProtocol").value;
+  cur.base_url = $("cusBaseUrl").value.trim();
+  cur.api_key = $("cusApiKey").value.trim();
+  cur.fast_model = $("cusFastModel").value.trim();
+  cur.deep_model = $("cusDeepModel").value.trim();
+}
+
+function renderCustomProfileSelector() {
+  const sel = $("selCustomProfile");
+  if (!sel) return;
+  if (!state.customProfiles.some((x) => x.id === state.activeCustomId) && state.customProfiles.length) {
+    state.activeCustomId = state.customProfiles[0].id;
+  }
+  sel.innerHTML = state.customProfiles
+    .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name || "Gói AI Tùy chỉnh")}</option>`)
+    .join("");
+  sel.value = state.activeCustomId;
+
+  const cur = state.customProfiles.find((x) => x.id === state.activeCustomId);
+  if (cur) {
+    $("cusName").value = cur.name || "";
+    $("cusProtocol").value = cur.protocol || "openai";
+    $("cusBaseUrl").value = cur.base_url || "";
+    $("cusApiKey").value = cur.api_key || "";
+    $("cusFastModel").value = cur.fast_model || "";
+    $("cusDeepModel").value = cur.deep_model || "";
+    $("cusBaseUrlWrap").classList.toggle("hidden", cur.protocol === "gemini");
   }
 }
 
@@ -273,14 +337,19 @@ function updateProviderBoxes() {
   $("cfgGroq").classList.toggle("hidden", p !== "groq");
   $("cfgOpenRouter").classList.toggle("hidden", p !== "openrouter");
   $("cfgOllama").classList.toggle("hidden", p !== "ollama");
+  $("cfgCustom").classList.toggle("hidden", p !== "custom");
   document.querySelectorAll(".provider-card").forEach((card) => {
     card.classList.toggle("active", card.getAttribute("data-provider") === p);
   });
 }
 
 function collectSettingsPayload() {
+  _saveCurrentCustomFormToMemory();
   return {
     provider: $("setProvider").value,
+    pro_unlimited_mode: $("setProUnlimited").checked ? "true" : "false",
+    max_output_tokens: $("setMaxTokens").value,
+    allow_model_fallback: $("setAllowFallback").checked ? "true" : "false",
     gemini_api_key: $("setGeminiKey").value.trim(),
     gemini_fast_model: $("setGeminiFast").value.trim(),
     gemini_deep_model: $("setGeminiDeep").value.trim(),
@@ -302,6 +371,8 @@ function collectSettingsPayload() {
     openrouter_deep_model: $("setOpenRouterDeep").value.trim(),
     ollama_base_url: $("setOllamaBase").value.trim(),
     ollama_model: $("setOllamaModel").value.trim(),
+    custom_providers_json: JSON.stringify(state.customProfiles),
+    active_custom_id: state.activeCustomId,
   };
 }
 
@@ -597,17 +668,26 @@ function _startExecTelemetry(project) {
   const bar = $("apiExecutionBar");
   bar.classList.remove("hidden");
   const s = getCachedSettings();
-  const prov = (s.provider || "gemini").toUpperCase();
+  let prov = (s.provider || "gemini").toUpperCase();
+  let cusObj = null;
+  if ((s.provider || "") === "custom") {
+    try {
+      const list = JSON.parse(s.custom_providers_json || "[]");
+      cusObj = list.find((x) => x.id === s.active_custom_id) || list[0];
+      if (cusObj?.name) prov = cusObj.name;
+    } catch {}
+  }
   const modelMap = {
-    openai: s.openai_deep_model || "gpt-4o",
-    claude: s.claude_deep_model || "claude-sonnet-4-5",
-    deepseek: s.deepseek_deep_model || "deepseek-chat",
+    openai: s.openai_deep_model || "gpt-6.2-astra",
+    claude: s.claude_deep_model || "claude-opus-5-5",
+    deepseek: s.deepseek_deep_model || "deepseek-v4-pro",
     groq: s.groq_deep_model || "openai/gpt-oss-120b",
-    openrouter: s.openrouter_deep_model || "anthropic/claude-3.7-sonnet",
-    ollama: s.ollama_model || "qwen2.5:14b",
-    gemini: s.gemini_fast_model || "gemini-3.5-flash-lite",
+    openrouter: s.openrouter_deep_model || "anthropic/claude-sonnet-5-5",
+    ollama: s.ollama_model || "qwen3.8:27b",
+    gemini: s.gemini_deep_model || "gemini-4-carbon",
+    custom: cusObj?.deep_model || cusObj?.fast_model || "custom-model",
   };
-  const mdl = modelMap[s.provider || "gemini"] || "gemini-3.5-flash-lite";
+  const mdl = modelMap[s.provider || "gemini"] || "gemini-4-hydrogen";
   $("apiExecModelPill").textContent = `⚡ ${prov} • ${mdl}`;
   const [stLabel] = STATUS_LABELS[project?.status] || ["Đang kết nối API..."];
   $("apiExecTitle").textContent = stLabel;
@@ -669,8 +749,9 @@ async function driveStepPipeline(projectId) {
       if (!res.needs_more_steps || res.paused_for_user || !ACTIVE_STATUSES.has(res.project.status)) {
         break;
       }
-      // Nhịp nghỉ nhẹ 1.2s giữa các chặng khi dùng Groq Free để hạn chế chạm trần TPM
-      if ((getCachedSettings().provider || "") === "groq") {
+      // Chỉ nghỉ nhịp nhẹ khi tắt chế độ Pro không giới hạn trên Groq
+      const cachedCfg = getCachedSettings();
+      if ((cachedCfg.provider || "") === "groq" && String(cachedCfg.pro_unlimited_mode ?? "true") === "false") {
         await new Promise((r) => setTimeout(r, 1200));
       }
     }
@@ -1598,12 +1679,132 @@ function initEvents() {
     $("apiExecTitle").textContent = "Đang tạm dừng sau chặng hiện tại...";
   });
 
-  // Provider Card selector & Show/Hide API Key eye toggle
+  // Provider Card selector, Custom AI Profile events & Live Model Discovery
   document.querySelectorAll(".provider-card").forEach((card) => {
     card.addEventListener("click", () => {
       $("setProvider").value = card.getAttribute("data-provider");
+      $("discoveredModelsBox").classList.add("hidden");
       updateProviderBoxes();
     });
+  });
+
+  $("selCustomProfile").addEventListener("change", () => {
+    _saveCurrentCustomFormToMemory();
+    state.activeCustomId = $("selCustomProfile").value;
+    renderCustomProfileSelector();
+  });
+
+  $("cusProtocol").addEventListener("change", () => {
+    const proto = $("cusProtocol").value;
+    $("cusBaseUrlWrap").classList.toggle("hidden", proto === "gemini");
+    if (proto === "claude" && (!$("cusBaseUrl").value || $("cusBaseUrl").value.includes("openai"))) {
+      $("cusBaseUrl").value = "https://api.anthropic.com";
+    } else if (proto === "openai" && !$("cusBaseUrl").value) {
+      $("cusBaseUrl").value = "https://api.openai.com/v1";
+    }
+  });
+
+  $("cusName").addEventListener("input", () => {
+    const cur = state.customProfiles.find((x) => x.id === state.activeCustomId);
+    if (cur) {
+      cur.name = $("cusName").value;
+      const opt = $("selCustomProfile").querySelector(`option[value="${cur.id}"]`);
+      if (opt) opt.textContent = cur.name || "Gói AI Tùy chỉnh";
+    }
+  });
+
+  $("btnAddCustomProfile").addEventListener("click", () => {
+    _saveCurrentCustomFormToMemory();
+    const newId = "cus_" + Date.now();
+    state.customProfiles.push({
+      id: newId,
+      name: `Gói AI Cá nhân ${state.customProfiles.length + 1}`,
+      protocol: "openai",
+      base_url: "https://api.openai.com/v1",
+      api_key: "",
+      fast_model: "",
+      deep_model: "",
+    });
+    state.activeCustomId = newId;
+    renderCustomProfileSelector();
+    toast("➕ Đã tạo hồ sơ Gói AI mới — hãy điền thông tin và bấm Lưu.");
+  });
+
+  $("btnDeleteCustomProfile").addEventListener("click", () => {
+    if (state.customProfiles.length <= 1) {
+      alert("Cần giữ lại ít nhất 1 mẫu hồ sơ trong mục Gói AI Tùy chỉnh.");
+      return;
+    }
+    state.customProfiles = state.customProfiles.filter((x) => x.id !== state.activeCustomId);
+    state.activeCustomId = state.customProfiles[0].id;
+    renderCustomProfileSelector();
+  });
+
+  function _assignDiscoveredModel(modelId, targetTier) {
+    const p = $("setProvider").value;
+    const mapFast = {
+      gemini: "setGeminiFast",
+      openai: "setOpenAIFast",
+      claude: "setClaudeFast",
+      deepseek: "setDeepSeekFast",
+      groq: "setGroqFast",
+      openrouter: "setOpenRouterFast",
+      ollama: "setOllamaModel",
+      custom: "cusFastModel",
+    };
+    const mapDeep = {
+      gemini: "setGeminiDeep",
+      openai: "setOpenAIDeep",
+      claude: "setClaudeDeep",
+      deepseek: "setDeepSeekDeep",
+      groq: "setGroqDeep",
+      openrouter: "setOpenRouterDeep",
+      ollama: "setOllamaModel",
+      custom: "cusDeepModel",
+    };
+    const idToSet = targetTier === "fast" ? mapFast[p] : mapDeep[p];
+    if (idToSet && $(idToSet)) {
+      $(idToSet).value = modelId;
+      toast(`Đã gán '${modelId}' cho ${targetTier === "fast" ? "Phòng 1–3 (Đọc/Đề cương)" : "Phòng 4–5 (Viết sâu)"}!`);
+    }
+  }
+
+  $("btnDiscoverModels").addEventListener("click", async () => {
+    const btn = $("btnDiscoverModels");
+    const box = $("discoveredModelsBox");
+    btn.disabled = true;
+    btn.textContent = "⏳ Đang quét từ tài khoản...";
+    try {
+      const payload = collectSettingsPayload();
+      const res = await api("/api/settings/discover-models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const models = res.models || [];
+      $("discoveredModelsList").innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
+      if (!models.length) {
+        box.innerHTML = `<span class="muted-sm">Không tìm thấy model văn bản nào từ endpoint này.</span>`;
+      } else {
+        box.innerHTML =
+          `<div style="width:100%;font-size:11.5px;color:#334155;margin-bottom:4px;">✓ Tìm thấy <strong>${models.length}</strong> model trong tài khoản của bạn (bấm chuột trái để gán vào <em>Model Viết sâu</em>, giữ Shift+Click để gán vào <em>Model Đọc</em>):</div>` +
+          models
+            .map((m) => `<button type="button" class="disc-chip" data-disc-m="${escapeHtml(m)}">${escapeHtml(m)}</button>`)
+            .join("");
+        box.querySelectorAll("button[data-disc-m]").forEach((chip) => {
+          chip.addEventListener("click", (ev) => {
+            _assignDiscoveredModel(chip.getAttribute("data-disc-m"), ev.shiftKey ? "fast" : "deep");
+          });
+        });
+      }
+      box.classList.remove("hidden");
+    } catch (err) {
+      box.innerHTML = `<span style="color:#dc2626;font-size:12px;">✕ ${escapeHtml(err.message)}</span>`;
+      box.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🔄 Quét Model từ Key của tôi";
+    }
   });
 
   document.querySelectorAll("button[data-quick-groq]").forEach((btn) => {

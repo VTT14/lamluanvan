@@ -41,9 +41,10 @@ class GeneratedOutlineSchema(BaseModel):
 
 
 LENGTH_CONFIG = {
-    "short": ("Ngắn gọn (~2.000 - 3.500 từ)", 3, 350),
-    "medium": ("Tiêu chuẩn (~4.500 - 7.000 từ)", 3, 550),
-    "long": ("Chuyên sâu / Luận văn (~8.000 - 12.000 từ)", 4, 750),
+    "short": ("Ngắn gọn (~2.000 - 3.500 từ)", 3, 400),
+    "medium": ("Tiêu chuẩn (~4.500 - 7.000 từ)", 3, 600),
+    "long": ("Chuyên sâu / Luận văn (~8.000 - 12.000 từ)", 4, 850),
+    "unlimited": ("Luận văn Lớn / Không giới hạn độ dài (15.000+ từ, phân tích tối đa)", 5, 1300),
 }
 
 DOC_TYPE_LABELS = {

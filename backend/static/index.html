@@ -106,7 +106,7 @@
           </div>
         </div>
         <button id="btnOpenSettings" class="btn btn-ghost btn-full">
-          <span>⚙️ Cấu hình Nguồn AI</span>
+          <span>⚡ Gói AI của bạn</span>
           <span id="providerBadge" class="badge badge-blue">Gemini</span>
         </button>
       </div>
@@ -178,6 +178,7 @@
                 <option value="short">Ngắn gọn (~2.000 – 3.500 từ)</option>
                 <option value="medium" selected>Tiêu chuẩn (~4.500 – 7.000 từ)</option>
                 <option value="long">Chuyên sâu / Luận văn (~8.000 – 12.000 từ)</option>
+                <option value="unlimited">🚀 Luận văn Lớn / Mở tối đa theo gói AI của bạn (15.000+ từ)</option>
               </select>
             </div>
 
@@ -532,13 +533,13 @@
     </main>
   </div>
 
-  <!-- SETTINGS MODAL (PRO API STUDIO) -->
+  <!-- SETTINGS MODAL (BYO-AI PRO STUDIO) -->
   <div id="modalSettings" class="modal-backdrop hidden">
     <div class="modal-card modal-api-pro">
       <div class="modal-header">
         <div>
-          <h2>⚡ Cấu hình Kết nối API & Mô hình AI</h2>
-          <p class="muted-sm">Khóa API được mã hóa và lưu riêng cho tài khoản của bạn, không chia sẻ với người dùng khác.</p>
+          <h2>⚡ Kết nối Gói AI Riêng Của Bạn (BYO-AI Pro)</h2>
+          <p class="muted-sm">Mỗi tài khoản tự gắn gói AI trả phí / doanh nghiệp của riêng mình để mở tối đa hạn mức Token & đọc toàn văn tài liệu dài. Khóa lưu độc lập tuyệt đối.</p>
         </div>
         <button id="btnCloseSettings" class="btn-icon">✕</button>
       </div>
@@ -546,45 +547,51 @@
         <input id="setProvider" type="hidden" value="gemini" />
         <div class="provider-cards-grid provider-cards-7">
           <button type="button" class="provider-card active" data-provider="gemini">
-            <div class="pc-head"><span class="pc-icon">✨</span><span class="badge badge-blue">Khuyên dùng</span></div>
+            <div class="pc-head"><span class="pc-icon">✨</span><span class="badge badge-blue">AI Pro 1M</span></div>
             <div class="pc-name">Google Gemini</div>
-            <div class="pc-desc">1M token, có gói Free</div>
+            <div class="pc-desc">Google AI Pro / Cloud Tier</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="openai">
             <div class="pc-head"><span class="pc-icon">🤖</span><span class="badge badge-slate">GPT-6.2</span></div>
-            <div class="pc-name">OpenAI</div>
-            <div class="pc-desc">Astra / Sol / Luna mới</div>
+            <div class="pc-name">OpenAI GPT</div>
+            <div class="pc-desc">Gói Paid Platform riêng</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="claude">
             <div class="pc-head"><span class="pc-icon">🧠</span><span class="badge badge-blue">Claude 5.5</span></div>
             <div class="pc-name">Anthropic Claude</div>
-            <div class="pc-desc">Sonnet 5.5 / Opus 5.5</div>
+            <div class="pc-desc">Opus 5.5 & Sonnet 5.5</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="deepseek">
             <div class="pc-head"><span class="pc-icon">🐋</span><span class="badge badge-green">V4 1M</span></div>
             <div class="pc-name">DeepSeek</div>
-            <div class="pc-desc">V4 Flash & V4 Pro</div>
+            <div class="pc-desc">DeepSeek V4 Pro & Flash</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="groq">
-            <div class="pc-head"><span class="pc-icon">⚡</span><span class="badge badge-green">Free nhanh</span></div>
+            <div class="pc-head"><span class="pc-icon">⚡</span><span class="badge badge-green">LPU Tốc độ</span></div>
             <div class="pc-name">Groq Cloud</div>
             <div class="pc-desc">GPT-OSS 120B & Qwen 3.8</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="openrouter">
-            <div class="pc-head"><span class="pc-icon">🌐</span><span class="badge badge-amber">Đa hãng</span></div>
+            <div class="pc-head"><span class="pc-icon">🌐</span><span class="badge badge-amber">200+ Model</span></div>
             <div class="pc-name">OpenRouter</div>
-            <div class="pc-desc">1 Key dùng 200+ model</div>
+            <div class="pc-desc">Cổng đa hãng thương mại</div>
           </button>
 
           <button type="button" class="provider-card" data-provider="ollama">
-            <div class="pc-head"><span class="pc-icon">💻</span><span class="badge badge-slate">Offline</span></div>
-            <div class="pc-name">Ollama Local</div>
-            <div class="pc-desc">Chạy trực tiếp trên máy</div>
+            <div class="pc-head"><span class="pc-icon">💻</span><span class="badge badge-slate">Local GPU</span></div>
+            <div class="pc-name">Ollama Server</div>
+            <div class="pc-desc">Máy chủ nội bộ riêng</div>
+          </button>
+
+          <button type="button" class="provider-card provider-card-custom" data-provider="custom">
+            <div class="pc-head"><span class="pc-icon">➕</span><span class="badge badge-blue">Tự thêm AI</span></div>
+            <div class="pc-name">Gói AI Tùy chỉnh</div>
+            <div class="pc-desc">Tự thêm gói/cổng AI bất kỳ</div>
           </button>
         </div>
 
@@ -592,31 +599,31 @@
         <div id="cfgGemini" class="provider-box">
           <div class="form-group">
             <div class="label-row">
-              <label for="setGeminiKey">Gemini API Key <span class="muted-sm">(chuẩn AQ.... hoặc AIzaSy...)</span></label>
-              <a href="https://aistudio.google.com/apikey" target="_blank" class="api-help-link">Lấy Key miễn phí ↗</a>
+              <label for="setGeminiKey">Khóa kết nối Google AI Pro / Gemini API <span class="muted-sm">(AQ.... hoặc AIzaSy...)</span></label>
+              <a href="https://aistudio.google.com/apikey" target="_blank" class="api-help-link">Quản lý Key & Billing Google AI ↗</a>
             </div>
             <div class="secret-input-wrap">
-              <input id="setGeminiKey" type="password" placeholder="Dán mã AQ.... hoặc AIzaSy... vào đây" autocomplete="off" />
+              <input id="setGeminiKey" type="password" placeholder="Dán mã AQ.... hoặc AIzaSy... từ gói Google AI của bạn" autocomplete="off" />
               <button type="button" class="btn-eye" data-toggle-secret="setGeminiKey" title="Hiện / Ẩn khóa API">👁️</button>
             </div>
+            <small class="muted-sm" style="font-size:11.5px;">💡 Chủ gói <strong>Google AI Pro / Ultra</strong>: bật liên kết Cloud Billing (sử dụng khoản Cloud Credit tặng kèm hàng tháng trong gói Pro) tại AI Studio để chạy ở Paid Tier không bị giới hạn băng thông.</small>
             <small id="envGeminiHint" class="hint-green hidden">✓ Quản trị viên: Đã nhận diện khóa GEMINI_API_KEY từ biến môi trường hệ thống.</small>
           </div>
           <div class="form-grid-2">
             <div class="form-group">
               <label for="setGeminiFast">Model Đọc tài liệu & Đề cương (Phòng 1–3)</label>
-              <input id="setGeminiFast" type="text" list="geminiModelPresets" value="gemini-3.5-flash-lite" />
+              <input id="setGeminiFast" type="text" list="geminiModelPresets" value="gemini-4-hydrogen" />
             </div>
             <div class="form-group">
               <label for="setGeminiDeep">Model Viết chuyên sâu (Phòng 4–5)</label>
-              <input id="setGeminiDeep" type="text" list="geminiModelPresets" value="gemini-3.5-flash-lite" />
+              <input id="setGeminiDeep" type="text" list="geminiModelPresets" value="gemini-4-carbon" />
             </div>
           </div>
           <datalist id="geminiModelPresets">
-            <option value="gemini-3.5-flash-lite">Siêu nhanh & ổn định 1M token (Khuyên dùng)</option>
-            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen — Cân bằng 1M token</option>
-            <option value="gemini-4-carbon">Gemini 4 Carbon — Suy luận học thuật hàng đầu</option>
-            <option value="gemini-3.8-flash">Gemini 3.8 Flash — Tốc độ cao</option>
-            <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite — Siêu tiết kiệm</option>
+            <option value="gemini-4-carbon">Gemini 4 Carbon — Flagship nghiên cứu & viết sâu nhất (1M token)</option>
+            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen — Tốc độ cao & cân bằng (1M token)</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash — Xử lý nhanh</option>
+            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite — Nhẹ, thông lượng cao</option>
           </datalist>
         </div>
 
@@ -624,33 +631,33 @@
         <div id="cfgOpenAI" class="provider-box hidden">
           <div class="form-group">
             <div class="label-row">
-              <label for="setOpenAIKey">OpenAI API Key</label>
-              <a href="https://platform.openai.com/api-keys" target="_blank" class="api-help-link">Lấy Key OpenAI ↗</a>
+              <label for="setOpenAIKey">Khóa OpenAI Platform (Gói GPT Trả phí của bạn)</label>
+              <a href="https://platform.openai.com/api-keys" target="_blank" class="api-help-link">Quản lý Key OpenAI Platform ↗</a>
             </div>
             <div class="secret-input-wrap">
-              <input id="setOpenAIKey" type="password" placeholder="sk-..." autocomplete="off" />
+              <input id="setOpenAIKey" type="password" placeholder="sk-proj-..." autocomplete="off" />
               <button type="button" class="btn-eye" data-toggle-secret="setOpenAIKey" title="Hiện / Ẩn khóa API">👁️</button>
             </div>
           </div>
           <div class="form-group">
-            <label for="setOpenAIBase">API Endpoint (Base URL)</label>
+            <label for="setOpenAIBase">API Endpoint (Mặc định OpenAI hoặc cổng Azure/Enterprise riêng)</label>
             <input id="setOpenAIBase" type="text" value="https://api.openai.com/v1" />
           </div>
           <div class="form-grid-2">
             <div class="form-group">
-              <label for="setOpenAIFast">Model Nhanh (Phòng 1–3)</label>
-              <input id="setOpenAIFast" type="text" list="openaiModelPresets" value="gpt-6-luna" />
+              <label for="setOpenAIFast">Model Đọc tài liệu (Phòng 1–3)</label>
+              <input id="setOpenAIFast" type="text" list="openaiModelPresets" value="gpt-6.2-sol" />
             </div>
             <div class="form-group">
-              <label for="setOpenAIDeep">Model Viết sâu (Phòng 4–5)</label>
-              <input id="setOpenAIDeep" type="text" list="openaiModelPresets" value="gpt-6.2-sol" />
+              <label for="setOpenAIDeep">Model Viết chuyên sâu (Phòng 4–5)</label>
+              <input id="setOpenAIDeep" type="text" list="openaiModelPresets" value="gpt-6.2-astra" />
             </div>
           </div>
           <datalist id="openaiModelPresets">
-            <option value="gpt-6.2-astra">GPT-6.2 Astra — Nghiên cứu & suy luận sâu nhất (1M token)</option>
-            <option value="gpt-6.2-sol">GPT-6.2 Sol — Cân bằng chuyên nghiệp (Khuyên dùng)</option>
-            <option value="gpt-6.1-terra">GPT-6.1 Terra — Nhanh & đa năng</option>
-            <option value="gpt-6-luna">GPT-6 Luna — Siêu nhanh & tiết kiệm</option>
+            <option value="gpt-6.2-astra">GPT-6.2 Astra — Flagship nghiên cứu & suy luận sâu nhất (1M token)</option>
+            <option value="gpt-6.2-sol">GPT-6.2 Sol — Chuyên nghiệp, cân bằng</option>
+            <option value="gpt-6.1-terra">GPT-6.1 Terra — Đa năng tốc độ cao</option>
+            <option value="gpt-6-luna">GPT-6 Luna — Thông lượng lớn</option>
           </datalist>
         </div>
 
@@ -658,8 +665,8 @@
         <div id="cfgClaude" class="provider-box hidden">
           <div class="form-group">
             <div class="label-row">
-              <label for="setClaudeKey">Anthropic Claude API Key</label>
-              <a href="https://console.anthropic.com/settings/keys" target="_blank" class="api-help-link">Lấy Key Anthropic ↗</a>
+              <label for="setClaudeKey">Khóa Anthropic Console (Gói Claude của bạn)</label>
+              <a href="https://console.anthropic.com/settings/keys" target="_blank" class="api-help-link">Quản lý Key Anthropic ↗</a>
             </div>
             <div class="secret-input-wrap">
               <input id="setClaudeKey" type="password" placeholder="sk-ant-..." autocomplete="off" />
@@ -669,17 +676,17 @@
           <div class="form-grid-2">
             <div class="form-group">
               <label for="setClaudeFast">Model Đọc tài liệu (Phòng 1–3)</label>
-              <input id="setClaudeFast" type="text" list="claudeModelPresets" value="claude-haiku-5-5" />
+              <input id="setClaudeFast" type="text" list="claudeModelPresets" value="claude-sonnet-5-5" />
             </div>
             <div class="form-group">
               <label for="setClaudeDeep">Model Viết luận văn (Phòng 4–5)</label>
-              <input id="setClaudeDeep" type="text" list="claudeModelPresets" value="claude-sonnet-5-5" />
+              <input id="setClaudeDeep" type="text" list="claudeModelPresets" value="claude-opus-5-5" />
             </div>
           </div>
           <datalist id="claudeModelPresets">
-            <option value="claude-sonnet-5-5">Claude Sonnet 5.5 — Viết học thuật tự nhiên hàng đầu</option>
-            <option value="claude-opus-5-5">Claude Opus 5.5 — Suy luận & viết chuyên sâu nhất</option>
-            <option value="claude-haiku-5-5">Claude Haiku 5.5 — Siêu nhanh & tiết kiệm</option>
+            <option value="claude-opus-5-5">Claude Opus 5.5 — Flagship học thuật cao cấp nhất</option>
+            <option value="claude-sonnet-5-5">Claude Sonnet 5.5 — Viết tự nhiên & mạch lạc</option>
+            <option value="claude-haiku-5-5">Claude Haiku 5.5 — Tốc độ cao</option>
             <option value="claude-sonnet-4-6">Claude Sonnet 4.6</option>
             <option value="claude-opus-4-6">Claude Opus 4.6</option>
           </datalist>
@@ -689,8 +696,8 @@
         <div id="cfgDeepSeek" class="provider-box hidden">
           <div class="form-group">
             <div class="label-row">
-              <label for="setDeepSeekKey">DeepSeek API Key</label>
-              <a href="https://platform.deepseek.com/api_keys" target="_blank" class="api-help-link">Lấy Key DeepSeek ↗</a>
+              <label for="setDeepSeekKey">Khóa DeepSeek Platform riêng</label>
+              <a href="https://platform.deepseek.com/api_keys" target="_blank" class="api-help-link">Quản lý Key DeepSeek ↗</a>
             </div>
             <div class="secret-input-wrap">
               <input id="setDeepSeekKey" type="password" placeholder="sk-..." autocomplete="off" />
@@ -708,8 +715,8 @@
             </div>
           </div>
           <datalist id="deepseekModelPresets">
-            <option value="deepseek-flash">DeepSeek V4.1 Flash (1M token, siêu nhanh)</option>
             <option value="deepseek-v4-pro">DeepSeek V4 Pro (1M token, suy luận & viết sâu)</option>
+            <option value="deepseek-flash">DeepSeek V4.1 Flash (1M token, tốc độ cao)</option>
           </datalist>
         </div>
 
@@ -717,8 +724,8 @@
         <div id="cfgGroq" class="provider-box hidden">
           <div class="form-group">
             <div class="label-row">
-              <label for="setGroqKey">Groq API Key (Miễn phí tốc độ cao)</label>
-              <a href="https://console.groq.com/keys" target="_blank" class="api-help-link">Lấy Key Groq miễn phí ↗</a>
+              <label for="setGroqKey">Khóa Groq Cloud (Hỗ trợ Dev Tier & On-Demand)</label>
+              <a href="https://console.groq.com/keys" target="_blank" class="api-help-link">Quản lý Key Groq Console ↗</a>
             </div>
             <div class="secret-input-wrap">
               <input id="setGroqKey" type="password" placeholder="gsk_..." autocomplete="off" />
@@ -736,9 +743,9 @@
             </div>
           </div>
           <datalist id="groqModelPresets">
-            <option value="openai/gpt-oss-120b">GPT-OSS 120B — Viết chuyên sâu (30 RPM)</option>
-            <option value="qwen/qwen3.8-27b">Qwen 3.8 27B — Tiếng Việt rất mượt (30 RPM)</option>
-            <option value="openai/gpt-oss-20b">GPT-OSS 20B — Đọc lọc & lập đề cương nhanh (30 RPM)</option>
+            <option value="openai/gpt-oss-120b">GPT-OSS 120B — Viết chuyên sâu</option>
+            <option value="qwen/qwen3.8-27b">Qwen 3.8 27B — Tiếng Việt mượt mà</option>
+            <option value="openai/gpt-oss-20b">GPT-OSS 20B — Đọc lọc nhanh</option>
           </datalist>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px;">
             <span class="muted-sm">Chọn nhanh:</span>
@@ -752,8 +759,8 @@
         <div id="cfgOpenRouter" class="provider-box hidden">
           <div class="form-group">
             <div class="label-row">
-              <label for="setOpenRouterKey">OpenRouter API Key</label>
-              <a href="https://openrouter.ai/keys" target="_blank" class="api-help-link">Lấy Key OpenRouter ↗</a>
+              <label for="setOpenRouterKey">Khóa OpenRouter Cá nhân</label>
+              <a href="https://openrouter.ai/keys" target="_blank" class="api-help-link">Quản lý Key OpenRouter ↗</a>
             </div>
             <div class="secret-input-wrap">
               <input id="setOpenRouterKey" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
@@ -762,8 +769,8 @@
           </div>
           <div class="form-grid-2">
             <div class="form-group">
-              <label for="setOpenRouterFast">Model Nhanh (Phòng 1–3)</label>
-              <input id="setOpenRouterFast" type="text" list="openrouterModelPresets" value="google/gemini-3.5-flash-lite" />
+              <label for="setOpenRouterFast">Model Đọc tài liệu (Phòng 1–3)</label>
+              <input id="setOpenRouterFast" type="text" list="openrouterModelPresets" value="google/gemini-4-hydrogen" />
             </div>
             <div class="form-group">
               <label for="setOpenRouterDeep">Model Viết sâu (Phòng 4–5)</label>
@@ -771,39 +778,130 @@
             </div>
           </div>
           <datalist id="openrouterModelPresets">
-            <option value="google/gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
-            <option value="google/gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+            <option value="anthropic/claude-opus-5-5">Claude Opus 5.5</option>
             <option value="anthropic/claude-sonnet-5-5">Claude Sonnet 5.5</option>
+            <option value="openai/gpt-6.2-astra">OpenAI GPT-6.2 Astra</option>
             <option value="openai/gpt-6.2-sol">OpenAI GPT-6.2 Sol</option>
-            <option value="deepseek/deepseek-flash">DeepSeek V4 Flash</option>
-            <option value="qwen/qwen3.8-27b">Qwen 3.8 27B</option>
+            <option value="google/gemini-4-carbon">Google Gemini 4 Carbon</option>
+            <option value="google/gemini-4-hydrogen">Google Gemini 4 Hydrogen</option>
+            <option value="deepseek/deepseek-v4-pro">DeepSeek V4 Pro</option>
           </datalist>
         </div>
 
         <!-- OLLAMA -->
         <div id="cfgOllama" class="provider-box hidden">
           <div class="form-group">
-            <label for="setOllamaBase">Địa chỉ máy chủ Ollama</label>
+            <label for="setOllamaBase">Địa chỉ máy chủ Ollama / Local AI</label>
             <input id="setOllamaBase" type="text" value="http://localhost:11434/v1" />
           </div>
           <div class="form-group">
-            <label for="setOllamaModel">Tên Model đã tải trong Ollama</label>
+            <label for="setOllamaModel">Tên Model trên máy chủ của bạn</label>
             <input id="setOllamaModel" type="text" list="ollamaModelPresets" value="qwen3.8:27b" />
           </div>
           <datalist id="ollamaModelPresets">
-            <option value="qwen3.8:27b">Qwen 3.8 27B (Tiếng Việt mới nhất)</option>
-            <option value="gemma4:26b">Gemma 4 26B MoE</option>
+            <option value="qwen3.8:27b">Qwen 3.8 27B</option>
+            <option value="gemma4:26b">Gemma 4 26B</option>
             <option value="gpt-oss:20b">GPT-OSS 20B</option>
-            <option value="qwen2.5:14b">Qwen 2.5 14B (Nhẹ máy)</option>
+            <option value="qwen2.5:14b">Qwen 2.5 14B</option>
           </datalist>
+        </div>
+
+        <!-- CUSTOM USER-ADDED AI PROFILES -->
+        <div id="cfgCustom" class="provider-box hidden">
+          <div class="custom-profile-bar">
+            <div style="flex:1;">
+              <label for="selCustomProfile">Chọn Gói AI riêng đã lưu của bạn</label>
+              <select id="selCustomProfile" style="width:100%;margin-top:4px;"></select>
+            </div>
+            <div style="display:flex;gap:6px;align-self:flex-end;">
+              <button id="btnAddCustomProfile" type="button" class="btn btn-secondary btn-sm">＋ Thêm gói AI mới</button>
+              <button id="btnDeleteCustomProfile" type="button" class="btn btn-outline btn-sm" style="color:#dc2626;">🗑️</button>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="cusName">Tên hiển thị Gói AI của bạn</label>
+              <input id="cusName" type="text" placeholder="VD: Google AI Pro cá nhân / GPT Doanh nghiệp / xAI Grok..." />
+            </div>
+            <div class="form-group">
+              <label for="cusProtocol">Chuẩn kết nối API</label>
+              <select id="cusProtocol">
+                <option value="openai">Chuẩn OpenAI-Compatible (GPT, Azure, xAI Grok, Mistral, Together, Proxy...)</option>
+                <option value="gemini">Chuẩn Google Gemini Native API</option>
+                <option value="claude">Chuẩn Anthropic Claude Native API</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="cusBaseUrlWrap" class="form-group">
+            <label for="cusBaseUrl">API Base URL</label>
+            <input id="cusBaseUrl" type="text" placeholder="https://api.openai.com/v1 (hoặc endpoint riêng của bạn)" />
+          </div>
+
+          <div class="form-group">
+            <label for="cusApiKey">API Key của gói này</label>
+            <div class="secret-input-wrap">
+              <input id="cusApiKey" type="password" placeholder="Nhập khóa API riêng..." autocomplete="off" />
+              <button type="button" class="btn-eye" data-toggle-secret="cusApiKey" title="Hiện / Ẩn khóa API">👁️</button>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="cusFastModel">Model Đọc tài liệu (Phòng 1–3)</label>
+              <input id="cusFastModel" type="text" list="discoveredModelsList" placeholder="Nhập hoặc bấm Quét Model bên dưới..." />
+            </div>
+            <div class="form-group">
+              <label for="cusDeepModel">Model Viết chuyên sâu (Phòng 4–5)</label>
+              <input id="cusDeepModel" type="text" list="discoveredModelsList" placeholder="Nhập hoặc bấm Quét Model bên dưới..." />
+            </div>
+          </div>
+        </div>
+
+        <datalist id="discoveredModelsList"></datalist>
+
+        <!-- LIVE MODEL DISCOVERY FROM USER'S PAID KEY -->
+        <div class="discover-bar">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="muted-sm">🔍 <strong>Lấy toàn bộ Model từ gói AI của bạn:</strong> Quét trực tiếp các model tài khoản trả phí của bạn được phép dùng.</span>
+            <button id="btnDiscoverModels" type="button" class="btn btn-secondary btn-sm">🔄 Quét Model từ Key của tôi</button>
+          </div>
+          <div id="discoveredModelsBox" class="discovered-chips hidden"></div>
+        </div>
+
+        <!-- PRO UNLIMITED TOKEN & CONTEXT CONTROLS -->
+        <div class="pro-quota-box">
+          <div class="pro-quota-title">🚀 Chế độ Vận hành Gói AI Cá Nhân (Không giới hạn Token)</div>
+          <div class="form-grid-2" style="margin-top:8px;">
+            <div class="form-group">
+              <label for="setMaxTokens">Trần Token đầu ra mỗi chặng (Max Output Tokens)</label>
+              <select id="setMaxTokens">
+                <option value="0">♾️ Không đặt trần cứng (Bung tối đa theo Model của bạn)</option>
+                <option value="32768">Siêu dài — 32.768 tokens / lượt</option>
+                <option value="16384" selected>Gói Pro chuẩn — 16.384 tokens / lượt</option>
+                <option value="8192">Cân bằng — 8.192 tokens / lượt</option>
+              </select>
+            </div>
+            <div class="form-group" style="justify-content:flex-end;">
+              <label class="checkbox-row" style="padding:8px 11px;">
+                <input id="setProUnlimited" type="checkbox" checked />
+                <span><strong>Đọc sâu toàn văn PDF dài (tối đa 80 trang/file)</strong> theo ngữ cảnh lớn của gói Pro</span>
+              </label>
+            </div>
+          </div>
+          <label class="checkbox-row" style="margin-top:8px;padding:7px 11px;">
+            <input id="setAllowFallback" type="checkbox" />
+            <span>Cho phép tự chuyển sang model nhẹ hơn nếu model cao cấp đang quá tải (Tắt mặc định để luôn giữ đúng model Pro bạn chọn)</span>
+          </label>
         </div>
 
         <div id="testResultBox" class="test-result hidden"></div>
       </div>
 
       <div class="modal-footer">
-        <button id="btnTestAI" type="button" class="btn btn-outline">🔌 Kiểm tra kết nối API</button>
-        <button id="btnSaveSettings" type="button" class="btn btn-primary">💾 Lưu cấu hình</button>
+        <button id="btnTestAI" type="button" class="btn btn-outline">🔌 Kiểm tra kết nối gói AI</button>
+        <button id="btnSaveSettings" type="button" class="btn btn-primary">💾 Lưu cấu hình gói AI</button>
       </div>
     </div>
   </div>

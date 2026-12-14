@@ -50,14 +50,19 @@ def extract_evidence_for_source(
         for s in sections
     )
 
+    is_pro = str((getattr(llm, "settings", None) or {}).get("pro_unlimited_mode", "true")).lower() in ("true", "1", "yes")
+    max_pages = 80 if is_pro else 16
+    batch_char_limit = 26000 if is_pro else 9000
+    max_batches = 4 if is_pro else 2
+
     batches: list[str] = []
     current_batch: list[str] = []
     char_count = 0
-    for p in pages[:14]:
+    for p in pages[:max_pages]:
         segment = f"--- [Trang {p['page']}] ---\n{p['text']}"
         current_batch.append(segment)
         char_count += len(segment)
-        if char_count >= 9000:
+        if char_count >= batch_char_limit:
             batches.append("\n\n".join(current_batch))
             current_batch = []
             char_count = 0
@@ -65,7 +70,7 @@ def extract_evidence_for_source(
         batches.append("\n\n".join(current_batch))
 
     src_cards_count = 0
-    for b_idx, batch_text in enumerate(batches[:2], start=1):
+    for b_idx, batch_text in enumerate(batches[:max_batches], start=1):
         prompt = f"""
 ĐỀ TÀI BÁO CÁO / LUẬN VĂN: "{project['title']}"
 
@@ -73,7 +78,7 @@ DANH SÁCH CÁC MỤC TRONG SƯỜN BÀI (chỉ gán `section_key` nằm trong d
 {sections_guide}
 
 TÀI LIỆU ĐANG ĐỌC: [{src['cite_key']}] "{src['title']}" ({', '.join(src.get('authors') or [])}, {src.get('year') or 'n.d.'})
-NỘI DUNG VĂN BẢN (Phần {b_idx}/{min(len(batches), 2)}):
+NỘI DUNG VĂN BẢN (Phần {b_idx}/{min(len(batches), max_batches)}):
 {batch_text}
 
 NHIỆM VỤ:

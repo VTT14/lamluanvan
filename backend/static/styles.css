@@ -1289,7 +1289,65 @@ input:focus, select:focus, textarea:focus {
 }
 
 .provider-cards-7 {
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.provider-card-custom {
+  border-style: dashed;
+  border-color: #60a5fa;
+  background: #f8fafc;
+}
+
+.custom-profile-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed #cbd5e1;
+}
+
+.discover-bar {
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+}
+
+.discovered-chips {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.disc-chip {
+  font-size: 11.5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1e40af;
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.disc-chip:hover {
+  background: #dbeafe;
+}
+
+.pro-quota-box {
+  padding: 13px 15px;
+  border-radius: 11px;
+  background: linear-gradient(180deg, #eff6ff 0%, #f8fafc 100%);
+  border: 1px solid #bfdbfe;
+}
+
+.pro-quota-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1e3a8a;
 }
 
 .provider-card {

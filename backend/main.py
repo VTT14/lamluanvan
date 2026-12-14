@@ -104,16 +104,19 @@ class AdminUserUpdatePayload(BaseModel):
 
 class SettingsPayload(BaseModel):
     provider: str = "gemini"
+    pro_unlimited_mode: str = "true"
+    max_output_tokens: str = "16384"
+    allow_model_fallback: str = "false"
     gemini_api_key: str | None = None
-    gemini_fast_model: str = "gemini-3.5-flash-lite"
-    gemini_deep_model: str = "gemini-4-hydrogen"
+    gemini_fast_model: str = "gemini-4-hydrogen"
+    gemini_deep_model: str = "gemini-4-carbon"
     openai_api_key: str | None = None
     openai_base_url: str = "https://api.openai.com/v1"
-    openai_fast_model: str = "gpt-6-luna"
-    openai_deep_model: str = "gpt-6.2-sol"
+    openai_fast_model: str = "gpt-6.2-sol"
+    openai_deep_model: str = "gpt-6.2-astra"
     claude_api_key: str | None = None
-    claude_fast_model: str = "claude-haiku-5-5"
-    claude_deep_model: str = "claude-sonnet-5-5"
+    claude_fast_model: str = "claude-sonnet-5-5"
+    claude_deep_model: str = "claude-opus-5-5"
     deepseek_api_key: str | None = None
     deepseek_fast_model: str = "deepseek-flash"
     deepseek_deep_model: str = "deepseek-v4-pro"
@@ -121,10 +124,12 @@ class SettingsPayload(BaseModel):
     groq_fast_model: str = "openai/gpt-oss-20b"
     groq_deep_model: str = "openai/gpt-oss-120b"
     openrouter_api_key: str | None = None
-    openrouter_fast_model: str = "google/gemini-3.5-flash-lite"
+    openrouter_fast_model: str = "google/gemini-4-hydrogen"
     openrouter_deep_model: str = "anthropic/claude-sonnet-5-5"
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str = "qwen3.8:27b"
+    custom_providers_json: str | None = None
+    active_custom_id: str | None = None
 
 
 class SampleChoicePayload(BaseModel):
@@ -374,6 +379,17 @@ def api_test_settings(payload: SettingsPayload, user: dict[str, Any] = Depends(g
     try:
         gw = LLMGateway(settings_override=merged)
         return gw.test_connection()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/discover-models")
+def api_discover_models(payload: SettingsPayload, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    merged = _merge_user_runtime_settings(user, payload.model_dump(exclude_none=True))
+    try:
+        gw = LLMGateway(settings_override=merged)
+        models = gw.discover_models()
+        return {"ok": True, "provider": gw.provider, "models": models}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
