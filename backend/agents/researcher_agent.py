@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List
 
 import httpx
@@ -136,13 +137,13 @@ def run_research_department(project_id: str, llm: LLMGateway) -> list[dict[str, 
     sources = list_sources(project_id, include_pages=True)
     usable_uploaded = [s for s in sources if s.get("include_in_references", True) and s["source_type"] == "uploaded_file"]
 
-    # Chuẩn hóa metadata (tối đa 2 file thiếu metadata mỗi lượt để giữ tổng thời gian < 20s trên Vercel)
+    # Chuẩn hóa metadata (tối đa 1 file thiếu metadata mỗi lượt để phản hồi cực nhanh)
     enriched_cnt = 0
     for src in usable_uploaded:
-        if enriched_cnt >= 2:
+        if enriched_cnt >= 1:
             break
         if (not src.get("authors") or not src.get("year")) and src.get("pages"):
-            first_page = src["pages"][0]["text"][:1800]
+            first_page = src["pages"][0]["text"][:1200]
             enriched_cnt += 1
             try:
                 meta = llm.generate_structured(
@@ -218,30 +219,42 @@ def run_research_department(project_id: str, llm: LLMGateway) -> list[dict[str, 
 
     existing_titles = {s["title"].strip().lower() for s in sources if s.get("title")}
     added_count = 0
+    active_queries = (q_res.queries or [])[:max_queries]
 
-    for query in (q_res.queries or [])[:max_queries]:
-        add_log(project_id, 2, "Phòng Thu thập Tài liệu", f"Đang tra cứu học thuật với từ khóa: '{query}'...")
-        candidates = _search_openalex(query, per_page=5 if is_pro else 4)
-        if len(candidates) < 2:
-            candidates.extend(_search_arxiv(query, max_results=3 if is_pro else 2))
+    def _fetch_for_query(q_str: str) -> tuple[str, list[dict[str, Any]]]:
+        cands = _search_openalex(q_str, per_page=5 if is_pro else 4)
+        if len(cands) < 2:
+            cands.extend(_search_arxiv(q_str, max_results=3 if is_pro else 2))
+        return q_str, cands
 
-        for paper in candidates:
-            norm_t = paper["title"].strip().lower()
-            if norm_t in existing_titles:
-                continue
-            existing_titles.add(norm_t)
-            saved = add_source(project_id, paper)
-            added_count += 1
-            add_log(
-                project_id,
-                2,
-                "Phòng Thu thập Tài liệu",
-                f"Đã thu thập [{saved['cite_key']}]: {saved['title'][:85]} ({saved['year'] or 'n.d.'})",
-            )
+    if active_queries:
+        add_log(
+            project_id,
+            2,
+            "Phòng Thu thập Tài liệu",
+            f"Đang tra cứu song song {len(active_queries)} cụm từ khóa trên OpenAlex & arXiv...",
+        )
+        with ThreadPoolExecutor(max_workers=min(4, len(active_queries))) as pool:
+            fetched_batches = list(pool.map(_fetch_for_query, active_queries))
+
+        for _, candidates in fetched_batches:
+            for paper in candidates:
+                norm_t = paper["title"].strip().lower()
+                if norm_t in existing_titles:
+                    continue
+                existing_titles.add(norm_t)
+                saved = add_source(project_id, paper)
+                added_count += 1
+                add_log(
+                    project_id,
+                    2,
+                    "Phòng Thu thập Tài liệu",
+                    f"Đã thu thập [{saved['cite_key']}]: {saved['title'][:85]} ({saved['year'] or 'n.d.'})",
+                )
+                if added_count >= max_papers:
+                    break
             if added_count >= max_papers:
                 break
-        if added_count >= max_papers:
-            break
 
     total_refs = len([s for s in list_sources(project_id, include_pages=False) if s.get("include_in_references")])
     add_log(

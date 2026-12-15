@@ -298,6 +298,8 @@ class LLMGateway:
 
         self.is_pro_unlimited = str(self.settings.get("pro_unlimited_mode", "true")).lower() in ("true", "1", "yes")
         self.allow_fallback = str(self.settings.get("allow_model_fallback", "false")).lower() in ("true", "1", "yes")
+        raw_think = str(self.settings.get("thinking_level") or "medium").strip().lower()
+        self.thinking_level = raw_think if raw_think in ("minimal", "low", "medium", "high") else "medium"
         raw_max_tok = self.settings.get("max_output_tokens")
         try:
             self.max_output_tokens = int(raw_max_tok) if raw_max_tok not in (None, "") else 0
@@ -338,43 +340,64 @@ class LLMGateway:
                 if is_deep
                 else self.settings.get("gemini_fast_model")
             ) or ("gemini-4-carbon" if is_deep else "gemini-4-hydrogen")
-            if any(model.startswith(dep) for dep in ("gemini-1.5", "gemini-2.0", "gemini-2.5", "gemini-4-argon")):
-                model = "gemini-4-hydrogen"
+            old_gem_prefixes = (
+                "gemini-1.",
+                "gemini-2.",
+                "gemini-3.0",
+                "gemini-3.1",
+                "gemini-3.8",
+                "gemini-pro",
+                "gemini-flash",
+            )
+            if any(model.startswith(dep) for dep in old_gem_prefixes):
+                model = "gemini-4-carbon" if is_deep else "gemini-4-hydrogen"
             return model
         if self.provider == "openai":
             model = (
                 self.settings.get("openai_deep_model") if is_deep else self.settings.get("openai_fast_model")
-            ) or ("gpt-6.2-astra" if is_deep else "gpt-6.2-sol")
-            if model in ("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o4-mini"):
-                model = "gpt-6.2-sol" if is_deep else "gpt-6-luna"
+            ) or ("gpt-6.3-astra" if is_deep else "gpt-6.2-sol")
+            old_oai_prefixes = ("gpt-3.5", "gpt-4", "gpt-5", "o1", "o3", "o4", "chatgpt-4o")
+            if any(model.startswith(dep) for dep in old_oai_prefixes):
+                model = "gpt-6.3-astra" if is_deep else "gpt-6.2-sol"
             return model
         if self.provider == "claude":
             model = (
                 self.settings.get("claude_deep_model") if is_deep else self.settings.get("claude_fast_model")
             ) or ("claude-opus-5-5" if is_deep else "claude-sonnet-5-5")
-            if model in ("claude-3-5-haiku-latest", "claude-3-7-sonnet-latest", "claude-sonnet-4-5"):
-                model = "claude-sonnet-5-5" if is_deep else "claude-haiku-5-5"
+            old_claude_prefixes = (
+                "claude-2",
+                "claude-3",
+                "claude-instant",
+                "claude-sonnet-4",
+                "claude-opus-4",
+                "claude-haiku-4",
+            )
+            if any(model.startswith(dep) for dep in old_claude_prefixes):
+                model = "claude-opus-5-5" if is_deep else "claude-sonnet-5-5"
             return model
         if self.provider == "deepseek":
             model = (
                 self.settings.get("deepseek_deep_model") if is_deep else self.settings.get("deepseek_fast_model")
             ) or ("deepseek-v4-pro" if is_deep else "deepseek-flash")
-            if model in ("deepseek-chat", "deepseek-reasoner"):
+            if model in ("deepseek-chat", "deepseek-reasoner") or model.startswith(("deepseek-v2", "deepseek-v3", "deepseek-r1", "deepseek-v4-flash")):
                 model = "deepseek-v4-pro" if is_deep else "deepseek-flash"
             return model
         if self.provider == "groq":
             model = (
                 self.settings.get("groq_deep_model") if is_deep else self.settings.get("groq_fast_model")
             ) or ("openai/gpt-oss-120b" if is_deep else "openai/gpt-oss-20b")
-            if model in ("llama-3.1-8b-instant", "llama-3.3-70b-versatile"):
+            if model.startswith(("llama-", "mixtral-", "gemma-", "gemma2-", "qwen-2", "deepseek-r1")):
                 model = "openai/gpt-oss-120b" if is_deep else "openai/gpt-oss-20b"
             return model
         if self.provider == "openrouter":
             return (
                 self.settings.get("openrouter_deep_model") if is_deep else self.settings.get("openrouter_fast_model")
-            ) or ("anthropic/claude-sonnet-5-5" if is_deep else "google/gemini-4-hydrogen")
+            ) or ("anthropic/claude-opus-5-5" if is_deep else "google/gemini-4-hydrogen")
         if self.provider == "ollama":
-            return self.settings.get("ollama_model") or "qwen3.8:27b"
+            m_oll = self.settings.get("ollama_model") or "qwen3.8:27b"
+            if m_oll.startswith(("qwen2.5", "llama3")):
+                m_oll = "qwen3.8:27b"
+            return m_oll
         return "mock-model"
 
     def _resolve_google_oauth_session(self) -> tuple[str, str] | None:
@@ -467,9 +490,15 @@ class LLMGateway:
                         credentials=creds,
                     )
                 ensure_gemini_service_enabled(access_tok, proj_id)
-                hc = httpx.Client(auth=_GoogleUserOAuth(access_tok, proj_id), timeout=36.0)
+                hc = httpx.Client(
+                    auth=_GoogleUserOAuth(access_tok, proj_id),
+                    timeout=httpx.Timeout(connect=15.0, read=210.0, write=30.0, pool=15.0),
+                )
                 return genai.Client(api_key="GOOGLE_OAUTH_SESSION", http_options={"httpx_client": hc})
-        return genai.Client(api_key=self._get_gemini_key())
+        return genai.Client(
+            api_key=self._get_gemini_key(),
+            http_options={"timeout": 210000},
+        )
 
     def _get_claude_key_and_url(self) -> tuple[str, str]:
         if self.custom_profile is not None:
@@ -527,14 +556,14 @@ class LLMGateway:
             api_key=api_key,
             base_url=base_url,
             default_headers=default_headers or None,
-            timeout=34.0,
+            timeout=httpx.Timeout(connect=15.0, read=210.0, write=30.0, pool=15.0),
             max_retries=0,
         )
 
     def _gemini_fallback_chain(self, primary_model: str, tier: str = "fast") -> list[str]:
         if not self.allow_fallback and self.is_pro_unlimited:
             return [primary_model]
-        candidates = [primary_model, "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+        candidates = [primary_model, "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
         chain: list[str] = []
         for m in candidates:
             if m and m not in chain:
@@ -576,16 +605,24 @@ class LLMGateway:
                 "502",
                 "503",
                 "429",
-                "404",
                 "no longer available",
                 "unavailable",
                 "high demand",
                 "overloaded",
                 "resource_exhausted",
-                "timed out",
-                "timeout",
             )
         )
+
+    def _build_gemini_gen_config(self, candidate_model: str, tier: str, temperature: float) -> dict[str, Any]:
+        cfg: dict[str, Any] = {}
+        if self.max_output_tokens > 0:
+            cfg["max_output_tokens"] = self.max_output_tokens
+        if candidate_model.startswith("gemini-4"):
+            # Tác vụ đọc lọc / lập JSON (tier='fast') dùng thinking_level='low' phản hồi trong 4-7s; tác vụ viết sâu dùng mức người dùng chọn ('medium'/'high')
+            cfg["thinking_level"] = "low" if tier == "fast" else self.thinking_level
+        else:
+            cfg["temperature"] = temperature
+        return cfg
 
     def _openai_compat_chat_with_retry(
         self,
@@ -602,38 +639,45 @@ class LLMGateway:
             else [primary_model]
         )
         last_exc: Exception | None = None
-        deadline = time.monotonic() + 42.0
+        deadline = time.monotonic() + 240.0
 
         for mdl in models_to_try:
             for attempt in range(2):
                 remaining = deadline - time.monotonic()
-                if remaining <= 4.0:
+                if remaining <= 8.0:
                     break
+                use_stream = not want_json
                 kwargs_oai: dict[str, Any] = {
                     "model": mdl,
                     "messages": messages,
-                    "timeout": min(32.0, remaining),
+                    "timeout": min(210.0, remaining),
                 }
-                # Nếu người dùng đặt max_output_tokens > 0 thì truyền mức họ chọn; nếu = 0 thì để model tự mở tối đa không giới hạn!
+                if use_stream:
+                    kwargs_oai["stream"] = True
                 if self.max_output_tokens > 0:
-                    if not mdl.startswith(("o1", "o3", "o4")):
-                        kwargs_oai["max_tokens"] = self.max_output_tokens
-                if not mdl.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
-                    kwargs_oai["temperature"] = temperature
-                if want_json and self.provider in ("openai", "deepseek", "groq", "ollama") and not mdl.startswith(("o1", "o3", "o4", "deepseek-reasoner")):
+                    kwargs_oai["max_tokens"] = self.max_output_tokens
+                kwargs_oai["temperature"] = temperature
+                if want_json and self.provider in ("openai", "deepseek", "groq", "ollama"):
                     kwargs_oai["response_format"] = {"type": "json_object"}
                 try:
+                    if use_stream:
+                        stream_resp = client.chat.completions.create(**kwargs_oai)
+                        pieces: list[str] = []
+                        for chunk in stream_resp:
+                            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                                pieces.append(chunk.choices[0].delta.content)
+                        return "".join(pieces).strip()
                     resp = client.chat.completions.create(**kwargs_oai)
                     return (resp.choices[0].message.content or "").strip()
                 except Exception as exc:
                     last_exc = exc
                     msg_l = str(exc).lower()
-                    # Nếu truyền max_tokens quá lớn so với trần model cụ thể hoặc lỗi json_object -> tự gỡ để không báo lỗi
-                    if ("max_tokens" in msg_l or "response_format" in msg_l or "400" in msg_l) and (
-                        "max_tokens" in kwargs_oai or "response_format" in kwargs_oai
-                    ):
+                    if ("max_tokens" in msg_l or "response_format" in msg_l or "temperature" in msg_l or "stream" in msg_l or "400" in msg_l):
+                        kwargs_oai.pop("stream", None)
                         if "max_tokens" in msg_l:
                             kwargs_oai.pop("max_tokens", None)
+                        if "temperature" in msg_l:
+                            kwargs_oai.pop("temperature", None)
                         if "json" in msg_l or "response_format" in msg_l:
                             kwargs_oai.pop("response_format", None)
                         try:
@@ -644,7 +688,7 @@ class LLMGateway:
                             exc = exc2
                     wait_s = self._parse_retry_after_seconds(exc)
                     if wait_s is not None:
-                        if wait_s <= 4.5 and attempt == 0 and (deadline - time.monotonic()) > wait_s + 8.0:
+                        if wait_s <= 8.0 and attempt == 0 and (deadline - time.monotonic()) > wait_s + 15.0:
                             time.sleep(wait_s)
                             continue
                         break
@@ -657,6 +701,7 @@ class LLMGateway:
         prompt: str,
         system_instruction: str = "",
         temperature: float = 0.3,
+        use_stream: bool = True,
     ) -> str:
         api_key, msg_url = self._get_claude_key_and_url()
         claude_max = self.max_output_tokens if self.max_output_tokens > 0 else 32000
@@ -669,27 +714,47 @@ class LLMGateway:
         if system_instruction:
             body["system"] = system_instruction
 
-        with httpx.Client(timeout=42.0) as client:
-            resp = client.post(
-                msg_url,
-                headers={
-                    "x-api-key": api_key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
-                },
-                json=body,
-            )
+        hdrs = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        t_cfg = httpx.Timeout(connect=15.0, read=210.0, write=30.0, pool=15.0)
+
+        with httpx.Client(timeout=t_cfg) as client:
+            if use_stream:
+                stream_body = {**body, "stream": True}
+                with client.stream("POST", msg_url, headers=hdrs, json=stream_body) as sresp:
+                    if sresp.status_code == 400:
+                        err_txt = sresp.read().decode("utf-8", errors="ignore")
+                        if "max_tokens" in err_txt.lower() and body["max_tokens"] > 8192:
+                            body["max_tokens"] = 8192
+                        # Rơi xuống nhánh gọi thường bên dưới với max_tokens đã hạ
+                    elif sresp.status_code >= 400:
+                        err_txt = sresp.read().decode("utf-8", errors="ignore")
+                        raise RuntimeError(f"Claude API ({sresp.status_code}): {err_txt[:260]}")
+                    else:
+                        chunks: list[str] = []
+                        for line in sresp.iter_lines():
+                            if not line or not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if not data_str or data_str == "[DONE]":
+                                continue
+                            try:
+                                ev = json.loads(data_str)
+                                if ev.get("type") == "content_block_delta":
+                                    txt = (ev.get("delta") or {}).get("text") or ""
+                                    if txt:
+                                        chunks.append(txt)
+                            except Exception:
+                                pass
+                        return "".join(chunks).strip()
+
+            resp = client.post(msg_url, headers=hdrs, json=body)
             if resp.status_code == 400 and "max_tokens" in resp.text.lower() and body["max_tokens"] > 8192:
                 body["max_tokens"] = 8192
-                resp = client.post(
-                    msg_url,
-                    headers={
-                        "x-api-key": api_key,
-                        "anthropic-version": "2023-06-01",
-                        "content-type": "application/json",
-                    },
-                    json=body,
-                )
+                resp = client.post(msg_url, headers=hdrs, json=body)
             if resp.status_code >= 400:
                 try:
                     err_detail = resp.json().get("error", {}).get("message") or resp.text
@@ -699,6 +764,25 @@ class LLMGateway:
             data = resp.json()
             parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
             return "\n".join(parts).strip()
+
+    @staticmethod
+    def _consume_gemini_stream_or_unary(client: genai.Client, kwargs: dict[str, Any]) -> str:
+        """Streams Gemini Interactions events to prevent idle socket timeouts, falling back cleanly if needed."""
+        chunks: list[str] = []
+        stream_iter = client.interactions.create(**kwargs, stream=True)
+        for event in stream_iter:
+            ev_type = getattr(event, "event_type", "")
+            if ev_type == "step.delta":
+                delta = getattr(event, "delta", None)
+                if getattr(delta, "type", "") == "text":
+                    txt = getattr(delta, "text", "")
+                    if txt:
+                        chunks.append(txt)
+            elif ev_type == "interaction.completed":
+                inter = getattr(event, "interaction", None)
+                if not chunks and inter and getattr(inter, "output_text", ""):
+                    chunks.append(inter.output_text)
+        return "".join(chunks).strip()
 
     def generate_text(
         self,
@@ -712,41 +796,45 @@ class LLMGateway:
         if self.provider == "gemini":
             client = self._get_gemini_client()
             last_exc: Exception | None = None
-            deadline = time.monotonic() + 42.0
-            gen_cfg: dict[str, Any] = {"temperature": temperature}
-            if self.max_output_tokens > 0:
-                gen_cfg["max_output_tokens"] = self.max_output_tokens
+            deadline = time.monotonic() + 240.0
 
             models_chain = self._gemini_fallback_chain(model, tier=tier)
             for candidate_model in models_chain:
+                gen_cfg = self._build_gemini_gen_config(candidate_model, tier=tier, temperature=temperature)
                 for attempt in range(2 if len(models_chain) == 1 else 1):
                     remaining = deadline - time.monotonic()
-                    if remaining <= 4.0:
+                    if remaining <= 8.0:
                         break
+                    kwargs: dict[str, Any] = {
+                        "model": candidate_model,
+                        "input": prompt,
+                        "store": False,
+                        "generation_config": gen_cfg,
+                        "timeout": min(210.0, remaining),
+                    }
+                    if system_instruction:
+                        kwargs["system_instruction"] = system_instruction
                     try:
-                        kwargs: dict[str, Any] = {
-                            "model": candidate_model,
-                            "input": prompt,
-                            "store": False,
-                            "generation_config": gen_cfg,
-                            "timeout": min(32.0, remaining),
-                        }
-                        if system_instruction:
-                            kwargs["system_instruction"] = system_instruction
-                        interaction = client.interactions.create(**kwargs)
-                        return (interaction.output_text or "").strip()
+                        return self._consume_gemini_stream_or_unary(client, kwargs)
                     except Exception as exc:
                         last_exc = exc
                         err_s = str(exc)
+                        if "thinking_level" in err_s.lower() and "thinking_level" in gen_cfg:
+                            gen_cfg.pop("thinking_level", None)
+                            try:
+                                return self._consume_gemini_stream_or_unary(client, kwargs)
+                            except Exception as exc_tl:
+                                last_exc = exc_tl
+                                exc = exc_tl
+                                err_s = str(exc)
                         if ("SERVICE_DISABLED" in err_s or "generativelanguage.googleapis.com" in err_s) and not (self.settings.get("gemini_api_key") or "").strip():
                             try:
                                 v_client = self._get_gemini_client(force_vertex=True)
-                                interaction = v_client.interactions.create(**kwargs)
-                                return (interaction.output_text or "").strip()
+                                return self._consume_gemini_stream_or_unary(v_client, kwargs)
                             except Exception as v_exc:
                                 last_exc = v_exc
                         if self._is_transient_overload(exc):
-                            time.sleep(1.0)
+                            time.sleep(1.2)
                             continue
                         raise
             raise last_exc or TimeoutError("Hết thời gian chờ phản hồi từ Gemini API.")
@@ -791,48 +879,56 @@ class LLMGateway:
         if self.provider == "gemini":
             client = self._get_gemini_client()
             last_exc: Exception | None = None
-            deadline = time.monotonic() + 42.0
-            gen_cfg: dict[str, Any] = {"temperature": temperature}
-            if self.max_output_tokens > 0:
-                gen_cfg["max_output_tokens"] = self.max_output_tokens
+            deadline = time.monotonic() + 240.0
 
             models_chain = self._gemini_fallback_chain(model, tier=tier)
             for candidate_model in models_chain:
+                gen_cfg = self._build_gemini_gen_config(candidate_model, tier=tier, temperature=temperature)
                 for attempt in range(2 if len(models_chain) == 1 else 1):
                     remaining = deadline - time.monotonic()
-                    if remaining <= 4.0:
+                    if remaining <= 8.0:
                         break
+                    kwargs: dict[str, Any] = {
+                        "model": candidate_model,
+                        "input": prompt,
+                        "store": False,
+                        "generation_config": gen_cfg,
+                        "timeout": min(210.0, remaining),
+                        "response_format": {
+                            "type": "text",
+                            "mime_type": "application/json",
+                            "schema": json_schema,
+                        },
+                    }
+                    if system_instruction:
+                        kwargs["system_instruction"] = system_instruction
                     try:
-                        kwargs: dict[str, Any] = {
-                            "model": candidate_model,
-                            "input": prompt,
-                            "store": False,
-                            "generation_config": gen_cfg,
-                            "timeout": min(32.0, remaining),
-                            "response_format": {
-                                "type": "text",
-                                "mime_type": "application/json",
-                                "schema": json_schema,
-                            },
-                        }
-                        if system_instruction:
-                            kwargs["system_instruction"] = system_instruction
-                        interaction = client.interactions.create(**kwargs)
-                        raw_json = _strip_json_fences(interaction.output_text or "{}")
+                        raw_out = self._consume_gemini_stream_or_unary(client, kwargs)
+                        raw_json = _strip_json_fences(raw_out or "{}")
                         return schema_model.model_validate_json(raw_json)
                     except Exception as exc:
                         last_exc = exc
                         err_s = str(exc)
+                        if "thinking_level" in err_s.lower() and "thinking_level" in gen_cfg:
+                            gen_cfg.pop("thinking_level", None)
+                            try:
+                                raw_out = self._consume_gemini_stream_or_unary(client, kwargs)
+                                raw_json = _strip_json_fences(raw_out or "{}")
+                                return schema_model.model_validate_json(raw_json)
+                            except Exception as exc_tl:
+                                last_exc = exc_tl
+                                exc = exc_tl
+                                err_s = str(exc)
                         if ("SERVICE_DISABLED" in err_s or "generativelanguage.googleapis.com" in err_s) and not (self.settings.get("gemini_api_key") or "").strip():
                             try:
                                 v_client = self._get_gemini_client(force_vertex=True)
-                                interaction = v_client.interactions.create(**kwargs)
-                                raw_json = _strip_json_fences(interaction.output_text or "{}")
+                                raw_out = self._consume_gemini_stream_or_unary(v_client, kwargs)
+                                raw_json = _strip_json_fences(raw_out or "{}")
                                 return schema_model.model_validate_json(raw_json)
                             except Exception as v_exc:
                                 last_exc = v_exc
                         if self._is_transient_overload(exc):
-                            time.sleep(1.0)
+                            time.sleep(1.2)
                             continue
                         raise
             raise last_exc or TimeoutError("Hết thời gian chờ phản hồi từ Gemini API.")
@@ -890,7 +986,37 @@ class LLMGateway:
 
     def discover_models(self) -> list[str]:
         """Queries the user's own API endpoint directly to list all text/chat models unlocked by their account."""
-        excluded_tokens = ("embed", "tts", "whisper", "orpheus", "moderation", "guard", "safeguard", "dall-e", "imagen", "audio", "transcribe", "veo", "lyria", "banana", "robotics")
+        excluded_tokens = (
+            "embed",
+            "tts",
+            "whisper",
+            "orpheus",
+            "moderation",
+            "guard",
+            "safeguard",
+            "dall-e",
+            "imagen",
+            "audio",
+            "transcribe",
+            "veo",
+            "lyria",
+            "banana",
+            "robotics",
+            "gemini-1.",
+            "gemini-2.",
+            "gemini-3.0",
+            "gemini-3.1",
+            "gpt-3.5",
+            "gpt-4-",
+            "gpt-4o",
+            "gpt-5",
+            "claude-2",
+            "claude-3",
+            "deepseek-chat",
+            "deepseek-reasoner",
+            "llama-3.1",
+            "llama-3.3",
+        )
 
         if self.provider == "gemini":
             has_manual_key = (

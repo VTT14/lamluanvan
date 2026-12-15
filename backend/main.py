@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Iterator, List, Optional
 
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -123,6 +125,7 @@ class SettingsPayload(BaseModel):
     provider: str = "gemini"
     pro_unlimited_mode: str = "true"
     max_output_tokens: str = "0"
+    thinking_level: str = "medium"
     allow_model_fallback: str = "false"
     connected_oauth_label: str | None = None
     account_tier_status: str | None = None
@@ -133,7 +136,7 @@ class SettingsPayload(BaseModel):
     openai_api_key: str | None = None
     openai_base_url: str = "https://api.openai.com/v1"
     openai_fast_model: str = "gpt-6.2-sol"
-    openai_deep_model: str = "gpt-6.2-astra"
+    openai_deep_model: str = "gpt-6.3-astra"
     claude_api_key: str | None = None
     claude_fast_model: str = "claude-sonnet-5-5"
     claude_deep_model: str = "claude-opus-5-5"
@@ -145,7 +148,7 @@ class SettingsPayload(BaseModel):
     groq_deep_model: str = "openai/gpt-oss-120b"
     openrouter_api_key: str | None = None
     openrouter_fast_model: str = "google/gemini-4-hydrogen"
-    openrouter_deep_model: str = "anthropic/claude-sonnet-5-5"
+    openrouter_deep_model: str = "anthropic/claude-opus-5-5"
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str = "qwen3.8:27b"
     custom_providers_json: str | None = None
@@ -980,6 +983,62 @@ def api_run_next_step(
         **step_info,
         **bundle,
     }
+
+
+@app.post("/api/projects/{project_id}/run-step-stream")
+def api_run_next_step_stream(
+    project_id: str,
+    payload: StepPayload | None = None,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> StreamingResponse:
+    """
+    Streams Server-Sent Events (SSE) with immediate 5ms TTFB and 3.5s keepalive heartbeats
+    so Vercel Edge, proxies, and browsers never time out even during deep frontier reasoning.
+    """
+    _assert_project_access(project_id, user)
+    merged_settings = _merge_user_runtime_settings(user, payload.settings_override if payload else None)
+
+    def _event_gen() -> Iterator[str]:
+        t0 = time.monotonic()
+        yield f"data: {json.dumps({'type': 'started'}, ensure_ascii=False)}\n\n"
+
+        result_q: queue.Queue[tuple[bool, Any]] = queue.Queue()
+
+        def _worker() -> None:
+            try:
+                info = execute_next_step(project_id, settings_override=merged_settings)
+                bundle = _build_bundle(project_id)
+                result_q.put((True, {**info, **bundle}))
+            except Exception as exc:
+                result_q.put((False, str(exc)))
+
+        th = threading.Thread(target=_worker, daemon=True)
+        th.start()
+
+        while True:
+            try:
+                ok, val = result_q.get(timeout=3.5)
+                if ok:
+                    yield f"data: {json.dumps({'type': 'done', 'result': val}, ensure_ascii=False)}\n\n"
+                else:
+                    yield f"data: {json.dumps({'type': 'error', 'detail': val}, ensure_ascii=False)}\n\n"
+                break
+            except queue.Empty:
+                elapsed = int(time.monotonic() - t0)
+                recent_logs = get_logs(project_id, after_id=0)
+                latest_msg = recent_logs[-1]["message"] if recent_logs else "Đang suy luận & xử lý..."
+                hb = {"type": "heartbeat", "elapsed": elapsed, "latest_log": latest_msg}
+                yield f"data: {json.dumps(hb, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="text/event-stream; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/api/projects/{project_id}/sample-choice")

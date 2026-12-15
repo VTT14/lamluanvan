@@ -40,55 +40,61 @@ const state = {
   googleProjects: [],
   googleBillingEnabled: false,
   openPickerId: "",
+  thinkingLevel: "medium",
 };
 
-/* Danh mục Model hiển thị trực quan giống bộ chọn Model trong Antigravity */
+/* Danh mục Model thế hệ mới nhất (đã loại bỏ toàn bộ model cũ) — hiển thị giống bộ chọn Model trong Antigravity */
 const AGY_MODEL_GROUPS = [
   {
     provider: "gemini",
-    groupLabel: "Google Gemini",
+    groupLabel: "Google Gemini (1M Token)",
     icon: "✨",
     loginUrl: "https://aistudio.google.com/apikey",
     keyInputId: "setGeminiKey",
     models: [
-      { label: "Gemini 4 Carbon", tierDesc: "Chuyên sâu • Luận văn dài", deep: "gemini-4-carbon", fast: "gemini-4-hydrogen" },
-      { label: "Gemini 4 Hydrogen", tierDesc: "Nhanh & Cân bằng", deep: "gemini-4-hydrogen", fast: "gemini-4-hydrogen" },
-      { label: "Gemini 3.8 Flash", tierDesc: "Tốc độ cao", deep: "gemini-3.8-flash", fast: "gemini-3.8-flash" },
+      { label: "Gemini 4 Carbon (Medium)", tierDesc: "Khuyên dùng • Chuyên sâu & Nhanh", deep: "gemini-4-carbon", fast: "gemini-4-hydrogen", thinking: "medium" },
+      { label: "Gemini 4 Carbon (High)", tierDesc: "Suy luận tối đa • Luận văn lớn", deep: "gemini-4-carbon", fast: "gemini-4-hydrogen", thinking: "high" },
+      { label: "Gemini 4 Argon", tierDesc: "Suy luận hiệu suất cao • Tốc độ nhanh", deep: "gemini-4-argon", fast: "gemini-4-hydrogen", thinking: "medium" },
+      { label: "Gemini 4 Hydrogen", tierDesc: "Cân bằng & Phản hồi tức thì", deep: "gemini-4-hydrogen", fast: "gemini-4-hydrogen", thinking: "low" },
+      { label: "Gemini 3.5 Flash-Lite", tierDesc: "Siêu tốc • Thông lượng cực cao", deep: "gemini-3.5-flash-lite", fast: "gemini-3.5-flash-lite", thinking: "low" },
     ],
   },
   {
     provider: "openai",
-    groupLabel: "ChatGPT (OpenAI)",
+    groupLabel: "ChatGPT — OpenAI (GPT-6 Series)",
     icon: "🤖",
     loginUrl: "https://platform.openai.com/api-keys",
     keyInputId: "setOpenAIKey",
     models: [
-      { label: "GPT-6.2 Astra", tierDesc: "Chuyên sâu • Lập luận mạnh", deep: "gpt-6.2-astra", fast: "gpt-6.2-sol" },
-      { label: "GPT-6.2 Sol", tierDesc: "Tiêu chuẩn • Đa năng", deep: "gpt-6.2-sol", fast: "gpt-6.2-sol" },
-      { label: "GPT-6.1 Terra", tierDesc: "Tốc độ cao", deep: "gpt-6.1-terra", fast: "gpt-6.1-terra" },
+      { label: "GPT-6.3 Astra", tierDesc: "Mới nhất • Suy luận & Nghiên cứu đỉnh cao", deep: "gpt-6.3-astra", fast: "gpt-6.2-sol", thinking: "medium" },
+      { label: "GPT-6.2 Astra", tierDesc: "Chuyên sâu • Lập luận chặt chẽ", deep: "gpt-6.2-astra", fast: "gpt-6.2-sol", thinking: "medium" },
+      { label: "GPT-6.2 Sol", tierDesc: "Cân bằng • Đa năng tốc độ tốt", deep: "gpt-6.2-sol", fast: "gpt-6.2-sol", thinking: "low" },
+      { label: "GPT-6.1 Terra", tierDesc: "Nhanh & Hiệu quả", deep: "gpt-6.1-terra", fast: "gpt-6.1-terra", thinking: "low" },
+      { label: "GPT-6 Luna", tierDesc: "Siêu tốc • Nhẹ", deep: "gpt-6-luna", fast: "gpt-6-luna", thinking: "low" },
     ],
   },
   {
     provider: "claude",
-    groupLabel: "Claude (Anthropic)",
+    groupLabel: "Claude — Anthropic (Claude 5 Series)",
     icon: "🧠",
     loginUrl: "https://console.anthropic.com/settings/keys",
     keyInputId: "setClaudeKey",
     models: [
-      { label: "Claude Opus 5.5", tierDesc: "Chuyên sâu • Văn phong học thuật", deep: "claude-opus-5-5", fast: "claude-sonnet-5-5" },
-      { label: "Claude Sonnet 5.5", tierDesc: "Tự nhiên & Mượt mà", deep: "claude-sonnet-5-5", fast: "claude-sonnet-5-5" },
-      { label: "Claude Haiku 5.5", tierDesc: "Nhanh gọn", deep: "claude-haiku-5-5", fast: "claude-haiku-5-5" },
+      { label: "Claude Fable 5.2", tierDesc: "Mới nhất • Suy luận học thuật cao nhất", deep: "claude-fable-5-2", fast: "claude-sonnet-5-5", thinking: "high" },
+      { label: "Claude Opus 5.5", tierDesc: "Chuyên sâu • Luận văn dài", deep: "claude-opus-5-5", fast: "claude-sonnet-5-5", thinking: "medium" },
+      { label: "Claude Sonnet 5.5", tierDesc: "Văn phong tự nhiên & Mượt mà", deep: "claude-sonnet-5-5", fast: "claude-sonnet-5-5", thinking: "medium" },
+      { label: "Claude Haiku 5.5", tierDesc: "Siêu tốc • Phản hồi nhanh", deep: "claude-haiku-5-5", fast: "claude-haiku-5-5", thinking: "low" },
     ],
   },
   {
     provider: "deepseek",
-    groupLabel: "DeepSeek",
+    groupLabel: "DeepSeek (V4 1M Token)",
     icon: "🐋",
     loginUrl: "https://platform.deepseek.com/api_keys",
     keyInputId: "setDeepSeekKey",
     models: [
-      { label: "DeepSeek V4 Pro", tierDesc: "Suy luận chuyên sâu", deep: "deepseek-v4-pro", fast: "deepseek-flash" },
-      { label: "DeepSeek V4.1 Flash", tierDesc: "Tốc độ cao", deep: "deepseek-flash", fast: "deepseek-flash" },
+      { label: "DeepSeek V4 Pro", tierDesc: "Suy luận học thuật sâu (1M token)", deep: "deepseek-v4-pro", fast: "deepseek-flash", thinking: "medium" },
+      { label: "DeepSeek V4.1 Flash", tierDesc: "Tốc độ cao (1M token)", deep: "deepseek-flash", fast: "deepseek-flash", thinking: "low" },
     ],
   },
 ];
@@ -490,13 +496,14 @@ function getActiveModelDisplayInfo() {
   const prov = String($("setProvider")?.value || s.provider || "gemini").toLowerCase();
   const deepMap = {
     gemini: $("setGeminiDeep")?.value || s.gemini_deep_model || "gemini-4-carbon",
-    openai: $("setOpenAIDeep")?.value || s.openai_deep_model || "gpt-6.2-astra",
+    openai: $("setOpenAIDeep")?.value || s.openai_deep_model || "gpt-6.3-astra",
     claude: $("setClaudeDeep")?.value || s.claude_deep_model || "claude-opus-5-5",
     deepseek: $("setDeepSeekDeep")?.value || s.deepseek_deep_model || "deepseek-v4-pro",
     groq: $("setGroqDeep")?.value || s.groq_deep_model || "openai/gpt-oss-120b",
-    openrouter: $("setOpenRouterDeep")?.value || s.openrouter_deep_model || "anthropic/claude-sonnet-5-5",
+    openrouter: $("setOpenRouterDeep")?.value || s.openrouter_deep_model || "anthropic/claude-opus-5-5",
     ollama: $("setOllamaModel")?.value || s.ollama_model || "qwen3.8:27b",
   };
+  const curThinking = state.thinkingLevel || s.thinking_level || "medium";
   if (prov === "custom") {
     const cur = state.customProfiles.find((x) => x.id === state.activeCustomId) || state.customProfiles[0];
     return {
@@ -504,18 +511,21 @@ function getActiveModelDisplayInfo() {
       icon: "➕",
       label: cur?.name || "AI Tùy chỉnh",
       deepModel: cur?.deep_model || cur?.fast_model || "custom",
+      thinking: curThinking,
       linked: isProviderLinked("custom"),
     };
   }
   const curDeep = deepMap[prov] || "gemini-4-carbon";
   for (const grp of AGY_MODEL_GROUPS) {
     if (grp.provider === prov) {
-      const found = grp.models.find((m) => m.deep === curDeep);
+      const exactMatch = grp.models.find((m) => m.deep === curDeep && (!m.thinking || m.thinking === curThinking));
+      const found = exactMatch || grp.models.find((m) => m.deep === curDeep);
       return {
         provider: prov,
         icon: grp.icon,
         label: found ? found.label : curDeep,
         deepModel: curDeep,
+        thinking: found?.thinking || curThinking,
         linked: isProviderLinked(prov),
       };
     }
@@ -526,6 +536,7 @@ function getActiveModelDisplayInfo() {
     icon: fallbackIcons[prov] || "🤖",
     label: curDeep,
     deepModel: curDeep,
+    thinking: curThinking,
     linked: isProviderLinked(prov),
   };
 }
@@ -584,8 +595,9 @@ function _launchCenteredPopup(url, title) {
   window.open(url, title, `width=${w},height=${h},left=${left},top=${top},noopener=no`);
 }
 
-function _applyModelToFormInputs(provider, deepModel, fastModel) {
+function _applyModelToFormInputs(provider, deepModel, fastModel, thinking = "medium") {
   $("setProvider").value = provider;
+  state.thinkingLevel = thinking || "medium";
   if (provider === "gemini") {
     $("setGeminiDeep").value = deepModel;
     $("setGeminiFast").value = fastModel;
@@ -602,9 +614,9 @@ function _applyModelToFormInputs(provider, deepModel, fastModel) {
   updateProviderBoxes();
 }
 
-async function selectAgyModel(provider, deepModel, fastModel, displayLabel) {
+async function selectAgyModel(provider, deepModel, fastModel, displayLabel, thinking = "medium") {
   state.openPickerId = "";
-  _applyModelToFormInputs(provider, deepModel, fastModel);
+  _applyModelToFormInputs(provider, deepModel, fastModel, thinking);
   renderAgyModelPickers();
 
   if (isProviderLinked(provider)) {
@@ -664,7 +676,10 @@ function renderAgyModelPickers() {
           : `<span class="agy-grp-status unlinked">Liên kết khi chọn</span>`;
         const itemsHtml = grp.models
           .map((m) => {
-            const isSel = info.provider === grp.provider && info.deepModel === m.deep;
+            const isSel =
+              info.provider === grp.provider &&
+              info.deepModel === m.deep &&
+              (!m.thinking || m.thinking === (info.thinking || "medium"));
             return `
               <button
                 type="button"
@@ -672,6 +687,7 @@ function renderAgyModelPickers() {
                 data-agy-prov="${escapeHtml(grp.provider)}"
                 data-agy-deep="${escapeHtml(m.deep)}"
                 data-agy-fast="${escapeHtml(m.fast)}"
+                data-agy-think="${escapeHtml(m.thinking || "medium")}"
                 data-agy-label="${escapeHtml(m.label)}"
               >
                 <div class="agy-mi-left">
@@ -719,7 +735,8 @@ function renderAgyModelPickers() {
           itemBtn.getAttribute("data-agy-prov"),
           itemBtn.getAttribute("data-agy-deep"),
           itemBtn.getAttribute("data-agy-fast"),
-          itemBtn.getAttribute("data-agy-label")
+          itemBtn.getAttribute("data-agy-label"),
+          itemBtn.getAttribute("data-agy-think") || "medium"
         );
       });
     });
@@ -763,38 +780,44 @@ async function loadSettings() {
     state.googleProjects = Array.isArray(serverS.google_projects) ? serverS.google_projects : [];
     state.googleBillingEnabled = String(serverS.google_billing_enabled || "false") === "true";
 
-    const upgradeModel = (val, deprecatedSet, replacement) => (!val || deprecatedSet.has(val) ? replacement : val);
-    const oldOpenAI = new Set(["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o4-mini"]);
-    const oldClaude = new Set(["claude-3-5-haiku-latest", "claude-3-7-sonnet-latest", "claude-sonnet-4-5"]);
-    const oldDeepSeek = new Set(["deepseek-chat", "deepseek-reasoner"]);
-    const oldGroq = new Set(["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]);
+    const upgradeByPrefix = (val, prefixes, replacement) => {
+      const v = String(val || "").trim();
+      if (!v || prefixes.some((pre) => v.startsWith(pre))) return replacement;
+      return v;
+    };
+    const oldGemPre = ["gemini-1.", "gemini-2.", "gemini-3.0", "gemini-3.1", "gemini-3.8", "gemini-pro", "gemini-flash"];
+    const oldOaiPre = ["gpt-3.5", "gpt-4", "gpt-5", "o1", "o3", "o4", "chatgpt-4o"];
+    const oldClaudePre = ["claude-2", "claude-3", "claude-instant", "claude-sonnet-4", "claude-opus-4", "claude-haiku-4"];
+    const oldDsPre = ["deepseek-chat", "deepseek-reasoner", "deepseek-v2", "deepseek-v3", "deepseek-r1", "deepseek-v4-flash"];
+    const oldGroqPre = ["llama-", "mixtral-", "gemma-", "gemma2-", "qwen-2", "deepseek-r1"];
 
+    state.thinkingLevel = String(s.thinking_level || "medium");
     $("setProvider").value = s.provider || "gemini";
     $("setProUnlimited").checked = String(s.pro_unlimited_mode ?? "true") !== "false";
     $("setAllowFallback").checked = String(s.allow_model_fallback ?? "false") === "true";
     $("setMaxTokens").value = String(s.max_output_tokens ?? "0");
 
     $("setGeminiKey").value = s.gemini_api_key || "";
-    $("setGeminiFast").value = s.gemini_fast_model || "gemini-4-hydrogen";
-    $("setGeminiDeep").value = s.gemini_deep_model || "gemini-4-carbon";
+    $("setGeminiFast").value = upgradeByPrefix(s.gemini_fast_model, oldGemPre, "gemini-4-hydrogen");
+    $("setGeminiDeep").value = upgradeByPrefix(s.gemini_deep_model, oldGemPre, "gemini-4-carbon");
     $("setOpenAIKey").value = s.openai_api_key || "";
     $("setOpenAIBase").value = s.openai_base_url || "https://api.openai.com/v1";
-    $("setOpenAIFast").value = upgradeModel(s.openai_fast_model, oldOpenAI, "gpt-6.2-sol");
-    $("setOpenAIDeep").value = upgradeModel(s.openai_deep_model, oldOpenAI, "gpt-6.2-astra");
+    $("setOpenAIFast").value = upgradeByPrefix(s.openai_fast_model, oldOaiPre, "gpt-6.2-sol");
+    $("setOpenAIDeep").value = upgradeByPrefix(s.openai_deep_model, oldOaiPre, "gpt-6.3-astra");
     $("setClaudeKey").value = s.claude_api_key || "";
-    $("setClaudeFast").value = upgradeModel(s.claude_fast_model, oldClaude, "claude-sonnet-5-5");
-    $("setClaudeDeep").value = upgradeModel(s.claude_deep_model, oldClaude, "claude-opus-5-5");
+    $("setClaudeFast").value = upgradeByPrefix(s.claude_fast_model, oldClaudePre, "claude-sonnet-5-5");
+    $("setClaudeDeep").value = upgradeByPrefix(s.claude_deep_model, oldClaudePre, "claude-opus-5-5");
     $("setDeepSeekKey").value = s.deepseek_api_key || "";
-    $("setDeepSeekFast").value = upgradeModel(s.deepseek_fast_model, oldDeepSeek, "deepseek-flash");
-    $("setDeepSeekDeep").value = upgradeModel(s.deepseek_deep_model, oldDeepSeek, "deepseek-v4-pro");
+    $("setDeepSeekFast").value = upgradeByPrefix(s.deepseek_fast_model, oldDsPre, "deepseek-flash");
+    $("setDeepSeekDeep").value = upgradeByPrefix(s.deepseek_deep_model, oldDsPre, "deepseek-v4-pro");
     $("setGroqKey").value = s.groq_api_key || "";
-    $("setGroqFast").value = upgradeModel(s.groq_fast_model, oldGroq, "openai/gpt-oss-20b");
-    $("setGroqDeep").value = upgradeModel(s.groq_deep_model, oldGroq, "openai/gpt-oss-120b");
+    $("setGroqFast").value = upgradeByPrefix(s.groq_fast_model, oldGroqPre, "openai/gpt-oss-20b");
+    $("setGroqDeep").value = upgradeByPrefix(s.groq_deep_model, oldGroqPre, "openai/gpt-oss-120b");
     $("setOpenRouterKey").value = s.openrouter_api_key || "";
     $("setOpenRouterFast").value = s.openrouter_fast_model || "google/gemini-4-hydrogen";
-    $("setOpenRouterDeep").value = s.openrouter_deep_model || "anthropic/claude-sonnet-5-5";
+    $("setOpenRouterDeep").value = s.openrouter_deep_model || "anthropic/claude-opus-5-5";
     $("setOllamaBase").value = s.ollama_base_url || "http://localhost:11434/v1";
-    $("setOllamaModel").value = s.ollama_model || "qwen3.8:27b";
+    $("setOllamaModel").value = upgradeByPrefix(s.ollama_model, ["qwen2.5", "llama3"], "qwen3.8:27b");
 
     try {
       state.customProfiles = JSON.parse(s.custom_providers_json || "[]");
@@ -935,6 +958,7 @@ function collectSettingsPayload() {
     provider: $("setProvider").value,
     pro_unlimited_mode: $("setProUnlimited").checked ? "true" : "false",
     max_output_tokens: $("setMaxTokens").value,
+    thinking_level: state.thinkingLevel || "medium",
     allow_model_fallback: $("setAllowFallback").checked ? "true" : "false",
     google_user_project_id: state.googleUserProjectId || "",
     gemini_api_key: $("setGeminiKey").value.trim(),
@@ -1299,6 +1323,84 @@ function _stopExecTelemetry() {
   }
 }
 
+async function runStepViaSseStream(projectId) {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
+
+  const resp = await fetch(`/api/projects/${projectId}/run-step-stream`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ settings_override: getCachedSettings() }),
+  });
+
+  if (resp.status === 401) {
+    setAuthToken("");
+    showAuthScreen("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+    const err401 = new Error("Phiên đăng nhập đã hết hạn.");
+    err401.status = 401;
+    throw err401;
+  }
+  if (!resp.ok) {
+    const errData = await resp.json().catch(() => ({}));
+    const errHttp = new Error(errData.detail || `Lỗi HTTP ${resp.status}`);
+    errHttp.status = resp.status;
+    throw errHttp;
+  }
+  if (!resp.body || !resp.body.getReader) {
+    return await api(`/api/projects/${projectId}/run-step`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ settings_override: getCachedSettings() }),
+    });
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let finalResult = null;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() || "";
+    for (const part of parts) {
+      const line = part
+        .split("\n")
+        .find((l) => l.startsWith("data:"));
+      if (!line) continue;
+      const rawJson = line.slice(5).trim();
+      if (!rawJson) continue;
+      let evt;
+      try {
+        evt = JSON.parse(rawJson);
+      } catch {
+        continue;
+      }
+      if (evt.type === "heartbeat") {
+        const subEl = $("apiExecSub");
+        if (subEl) {
+          subEl.textContent = `⚡ Luồng kết nối ổn định (${evt.elapsed}s) — ${evt.latest_log || "Đang xử lý..."}`;
+        }
+      } else if (evt.type === "done") {
+        finalResult = evt.result;
+      } else if (evt.type === "error") {
+        const errEvt = new Error(evt.detail || "Lỗi xử lý chặng trên máy chủ.");
+        errEvt.status = 500;
+        throw errEvt;
+      }
+    }
+  }
+
+  if (!finalResult) {
+    const cutErr = new Error("Luồng kết nối tạm ngắt giữa chừng — đang tự động đồng bộ lại...");
+    cutErr.isTransientStreamCut = true;
+    throw cutErr;
+  }
+  return finalResult;
+}
+
 async function driveStepPipeline(projectId) {
   if (state.stepRunnerActive) return;
   state.stepRunnerActive = true;
@@ -1313,16 +1415,18 @@ async function driveStepPipeline(projectId) {
       _startExecTelemetry(state.bundle?.project);
       let res;
       try {
-        res = await api(`/api/projects/${projectId}/run-step`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ settings_override: getCachedSettings() }),
-        });
+        res = await runStepViaSseStream(projectId);
         transientRetries = 0;
       } catch (stepErr) {
-        if ((stepErr.status === 504 || stepErr.status === 502 || stepErr.status === 503) && transientRetries < 2) {
+        const isNetOrTimeout =
+          stepErr.isTransientStreamCut ||
+          stepErr.status === 504 ||
+          stepErr.status === 502 ||
+          stepErr.status === 503 ||
+          stepErr.name === "TypeError";
+        if (isNetOrTimeout && transientRetries < 3) {
           transientRetries += 1;
-          toast(`⏳ Máy chủ phản hồi chậm (HTTP ${stepErr.status}) — Đang tự động gọi lại lần ${transientRetries}...`);
+          toast(`⏳ Mạng/Máy chủ đang bận — Tự động kết nối lại chặng hiện tại (lần ${transientRetries}/3)...`);
           await new Promise((r) => setTimeout(r, 2000));
           continue;
         }
@@ -1336,7 +1440,6 @@ async function driveStepPipeline(projectId) {
       if (!res.needs_more_steps || res.paused_for_user || !ACTIVE_STATUSES.has(res.project.status)) {
         break;
       }
-      // Chỉ nghỉ nhịp nhẹ khi tắt chế độ Pro không giới hạn trên Groq
       const cachedCfg = getCachedSettings();
       if ((cachedCfg.provider || "") === "groq" && String(cachedCfg.pro_unlimited_mode ?? "true") === "false") {
         await new Promise((r) => setTimeout(r, 1200));

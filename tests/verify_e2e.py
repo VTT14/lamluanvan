@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import uuid
 from pathlib import Path
@@ -19,6 +20,7 @@ from backend.agents.analyst_agent import BatchExtractionSchema, ExtractedItem
 from backend.agents.pm_agent import GeneratedOutlineSchema, OutlineChapter, OutlineSubSection
 from backend.agents.researcher_agent import InferredDocMeta, SearchQueriesSchema
 from backend.database import UPLOADS_DIR, delete_project, delete_user_by_id
+from backend.llm_gateway import LLMGateway
 
 
 class MockVerifiedLLM:
@@ -265,7 +267,20 @@ def run_verification() -> None:
                 main_mod.fetch_google_userinfo = orig_userinfo
                 main_mod.discover_user_google_ai_projects = orig_discover
 
-            # 4. Tạo dự án thuộc về User + kiểm tra luồng 5 phòng ban & phân quyền cô lập
+            # 3C. Kiểm tra tự động nâng cấp Model cũ & bảo toàn Model thế hệ mới nhất
+            gw_gem_old = LLMGateway(settings_override={"provider": "gemini", "gemini_deep_model": "gemini-3.8-flash"})
+            assert gw_gem_old._resolve_model("deep") == "gemini-4-carbon"
+            gw_gem_argon = LLMGateway(settings_override={"provider": "gemini", "gemini_deep_model": "gemini-4-argon"})
+            assert gw_gem_argon._resolve_model("deep") == "gemini-4-argon"
+            gw_oai_old = LLMGateway(settings_override={"provider": "openai", "openai_deep_model": "gpt-5"})
+            assert gw_oai_old._resolve_model("deep") == "gpt-6.3-astra"
+            gw_claude_fable = LLMGateway(settings_override={"provider": "claude", "claude_deep_model": "claude-fable-5-2"})
+            assert gw_claude_fable._resolve_model("deep") == "claude-fable-5-2"
+            gw_claude_old = LLMGateway(settings_override={"provider": "claude", "claude_deep_model": "claude-sonnet-4-6"})
+            assert gw_claude_old._resolve_model("deep") == "claude-opus-5-5"
+            print("[OK] Đã loại bỏ triệt để Model cũ & giữ chuẩn toàn bộ Model thế hệ mới nhất (Gemini 4 / GPT-6.3 / Claude 5.5 & Fable 5.2 / DeepSeek V4).")
+
+            # 4. Tạo dự án thuộc về User + kiểm tra luồng 5 phòng ban qua SSE Stream chống Timeout
             r_create = client.post(
                 "/api/projects",
                 headers=mem_hdr,
@@ -312,7 +327,17 @@ def run_verification() -> None:
             latest = {}
             while steps_taken < 15:
                 steps_taken += 1
-                latest = client.post(f"/api/projects/{proj_id}/run-step", headers=mem_hdr, json={}).json()
+                s_resp = client.post(f"/api/projects/{proj_id}/run-step-stream", headers=mem_hdr, json={})
+                assert s_resp.status_code == 200
+                done_evt = None
+                for chunk_block in s_resp.text.split("\n\n"):
+                    for ln in chunk_block.splitlines():
+                        if ln.startswith("data:"):
+                            ev = json.loads(ln[5:].strip())
+                            if ev.get("type") == "done":
+                                done_evt = ev["result"]
+                assert done_evt is not None, f"SSE stream missing done event: {s_resp.text[:300]}"
+                latest = done_evt
                 if not latest["needs_more_steps"]:
                     break
 

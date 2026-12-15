@@ -30,7 +30,7 @@ class BatchExtractionSchema(BaseModel):
     cards: List[ExtractedItem] = Field(description="Danh sách các thẻ thông tin quan trọng liên quan tới các mục trong sườn bài.")
 
 
-def build_source_batches(src: dict[str, Any], batch_char_limit: int = 28000) -> list[str]:
+def build_source_batches(src: dict[str, Any], batch_char_limit: int = 16000) -> list[str]:
     """Splits ALL pages of a source document into serverless-safe batches with zero page truncation."""
     pages = src.get("pages") or []
     if not pages:
@@ -147,7 +147,7 @@ def extract_evidence_for_source(
     """Extracts evidence cards across ALL pages of a source document."""
     project_id = project["id"]
     is_pro = str((getattr(llm, "settings", None) or {}).get("pro_unlimited_mode", "true")).lower() in ("true", "1", "yes")
-    batch_char_limit = 28000 if is_pro else 12000
+    batch_char_limit = 16000 if is_pro else 10000
     batches = build_source_batches(src, batch_char_limit=batch_char_limit)
     if not batches:
         return 0

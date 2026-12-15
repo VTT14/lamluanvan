@@ -212,7 +212,7 @@ def execute_next_step(
             next_src = remaining[0]
             ck = next_src["cite_key"]
             is_pro = str((getattr(llm, "settings", None) or {}).get("pro_unlimited_mode", "true")).lower() in ("true", "1", "yes")
-            batches = build_source_batches(next_src, batch_char_limit=28000 if is_pro else 12000)
+            batches = build_source_batches(next_src, batch_char_limit=16000 if is_pro else 10000)
 
             if not batches:
                 done_keys.append(ck)
