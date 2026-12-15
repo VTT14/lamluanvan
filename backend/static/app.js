@@ -39,7 +39,59 @@ const state = {
   googleUserProjectId: "",
   googleProjects: [],
   googleBillingEnabled: false,
+  openPickerId: "",
 };
+
+/* Danh mục Model hiển thị trực quan giống bộ chọn Model trong Antigravity */
+const AGY_MODEL_GROUPS = [
+  {
+    provider: "gemini",
+    groupLabel: "Google Gemini",
+    icon: "✨",
+    loginUrl: "https://aistudio.google.com/apikey",
+    keyInputId: "setGeminiKey",
+    models: [
+      { label: "Gemini 4 Carbon", tierDesc: "Chuyên sâu • Luận văn dài", deep: "gemini-4-carbon", fast: "gemini-4-hydrogen" },
+      { label: "Gemini 4 Hydrogen", tierDesc: "Nhanh & Cân bằng", deep: "gemini-4-hydrogen", fast: "gemini-4-hydrogen" },
+      { label: "Gemini 3.8 Flash", tierDesc: "Tốc độ cao", deep: "gemini-3.8-flash", fast: "gemini-3.8-flash" },
+    ],
+  },
+  {
+    provider: "openai",
+    groupLabel: "ChatGPT (OpenAI)",
+    icon: "🤖",
+    loginUrl: "https://platform.openai.com/api-keys",
+    keyInputId: "setOpenAIKey",
+    models: [
+      { label: "GPT-6.2 Astra", tierDesc: "Chuyên sâu • Lập luận mạnh", deep: "gpt-6.2-astra", fast: "gpt-6.2-sol" },
+      { label: "GPT-6.2 Sol", tierDesc: "Tiêu chuẩn • Đa năng", deep: "gpt-6.2-sol", fast: "gpt-6.2-sol" },
+      { label: "GPT-6.1 Terra", tierDesc: "Tốc độ cao", deep: "gpt-6.1-terra", fast: "gpt-6.1-terra" },
+    ],
+  },
+  {
+    provider: "claude",
+    groupLabel: "Claude (Anthropic)",
+    icon: "🧠",
+    loginUrl: "https://console.anthropic.com/settings/keys",
+    keyInputId: "setClaudeKey",
+    models: [
+      { label: "Claude Opus 5.5", tierDesc: "Chuyên sâu • Văn phong học thuật", deep: "claude-opus-5-5", fast: "claude-sonnet-5-5" },
+      { label: "Claude Sonnet 5.5", tierDesc: "Tự nhiên & Mượt mà", deep: "claude-sonnet-5-5", fast: "claude-sonnet-5-5" },
+      { label: "Claude Haiku 5.5", tierDesc: "Nhanh gọn", deep: "claude-haiku-5-5", fast: "claude-haiku-5-5" },
+    ],
+  },
+  {
+    provider: "deepseek",
+    groupLabel: "DeepSeek",
+    icon: "🐋",
+    loginUrl: "https://platform.deepseek.com/api_keys",
+    keyInputId: "setDeepSeekKey",
+    models: [
+      { label: "DeepSeek V4 Pro", tierDesc: "Suy luận chuyên sâu", deep: "deepseek-v4-pro", fast: "deepseek-flash" },
+      { label: "DeepSeek V4.1 Flash", tierDesc: "Tốc độ cao", deep: "deepseek-flash", fast: "deepseek-flash" },
+    ],
+  },
+];
 
 function _userNs() {
   return state.user?.id || "anon";
@@ -315,18 +367,9 @@ async function disconnectGoogleAccount() {
 function renderGoogleOAuthModalBox() {
   const box = $("googleOAuthTopBox");
   if (!box) return;
-
+  box.classList.toggle("hidden", !state.googleOAuthConnected);
   if (!state.googleOAuthConnected) {
-    box.innerHTML = `
-      <div class="oauth-oneclick-info">
-        <div class="oauth-oneclick-title">🔵 Đăng nhập bằng Tài khoản Google (Không cần tạo hay copy API Key)</div>
-        <div class="oauth-oneclick-desc">
-          Đăng nhập trực tiếp bằng Gmail đã thanh toán <strong>Google AI Pro / Google Cloud</strong> của bạn để hệ thống tự động kết nối Project thanh toán và mở khóa <strong>Gemini 4 Carbon / Hydrogen</strong> không giới hạn Token.
-        </div>
-      </div>
-      <button id="btnGoogleConnectModal" type="button" class="btn btn-primary btn-sm">🔵 Đăng nhập bằng Google</button>
-    `;
-    $("btnGoogleConnectModal")?.addEventListener("click", triggerGoogleSignIn);
+    box.innerHTML = "";
     return;
   }
 
@@ -421,130 +464,279 @@ function hasConfiguredCurrentProviderKey() {
   return Boolean(keyMap[p] && (s[keyMap[p]] || "").trim());
 }
 
-function renderAiAccountVaultBanner() {
-  const box = $("aiAccountVaultBanner");
-  if (!box) return;
+function isProviderLinked(prov, customId = "") {
+  const p = String(prov || "").toLowerCase();
+  const s = getCachedSettings();
+  if (p === "gemini") {
+    if ((s.gemini_api_key || $("setGeminiKey")?.value || "").trim()) return true;
+    return Boolean(state.googleOAuthConnected && state.googleUserProjectId);
+  }
+  if (p === "openai") return Boolean((s.openai_api_key || $("setOpenAIKey")?.value || "").trim());
+  if (p === "claude") return Boolean((s.claude_api_key || $("setClaudeKey")?.value || "").trim());
+  if (p === "deepseek") return Boolean((s.deepseek_api_key || $("setDeepSeekKey")?.value || "").trim());
+  if (p === "groq") return Boolean((s.groq_api_key || $("setGroqKey")?.value || "").trim());
+  if (p === "openrouter") return Boolean((s.openrouter_api_key || $("setOpenRouterKey")?.value || "").trim());
+  if (p === "ollama") return !state.isServerless && Boolean((s.ollama_base_url || $("setOllamaBase")?.value || "").trim());
+  if (p === "custom") {
+    const cid = customId || state.activeCustomId || s.active_custom_id;
+    const prof = state.customProfiles.find((x) => x.id === cid) || state.customProfiles[0];
+    return Boolean(prof && (prof.api_key || "").trim());
+  }
+  return false;
+}
 
-  const connected = state.connectedProviders || [];
-  const hasActive = hasConfiguredCurrentProviderKey();
+function getActiveModelDisplayInfo() {
+  const s = getCachedSettings();
+  const prov = String($("setProvider")?.value || s.provider || "gemini").toLowerCase();
+  const deepMap = {
+    gemini: $("setGeminiDeep")?.value || s.gemini_deep_model || "gemini-4-carbon",
+    openai: $("setOpenAIDeep")?.value || s.openai_deep_model || "gpt-6.2-astra",
+    claude: $("setClaudeDeep")?.value || s.claude_deep_model || "claude-opus-5-5",
+    deepseek: $("setDeepSeekDeep")?.value || s.deepseek_deep_model || "deepseek-v4-pro",
+    groq: $("setGroqDeep")?.value || s.groq_deep_model || "openai/gpt-oss-120b",
+    openrouter: $("setOpenRouterDeep")?.value || s.openrouter_deep_model || "anthropic/claude-sonnet-5-5",
+    ollama: $("setOllamaModel")?.value || s.ollama_model || "qwen3.8:27b",
+  };
+  if (prov === "custom") {
+    const cur = state.customProfiles.find((x) => x.id === state.activeCustomId) || state.customProfiles[0];
+    return {
+      provider: "custom",
+      icon: "➕",
+      label: cur?.name || "AI Tùy chỉnh",
+      deepModel: cur?.deep_model || cur?.fast_model || "custom",
+      linked: isProviderLinked("custom"),
+    };
+  }
+  const curDeep = deepMap[prov] || "gemini-4-carbon";
+  for (const grp of AGY_MODEL_GROUPS) {
+    if (grp.provider === prov) {
+      const found = grp.models.find((m) => m.deep === curDeep);
+      return {
+        provider: prov,
+        icon: grp.icon,
+        label: found ? found.label : curDeep,
+        deepModel: curDeep,
+        linked: isProviderLinked(prov),
+      };
+    }
+  }
+  const fallbackIcons = { groq: "⚡", openrouter: "🌐", ollama: "💻" };
+  return {
+    provider: prov,
+    icon: fallbackIcons[prov] || "🤖",
+    label: curDeep,
+    deepModel: curDeep,
+    linked: isProviderLinked(prov),
+  };
+}
 
-  // Trường hợp đã đăng nhập bằng Google nhưng Gmail chưa kích hoạt Project nhận $10 Credit trên AI Studio
-  if (state.googleOAuthConnected && !state.googleUserProjectId && !hasActive) {
-    box.className = "ai-vault-banner missing";
-    box.innerHTML = `
-      <div style="flex:1;min-width:260px;">
-        <div class="ai-vault-title">🔵 Đã đăng nhập Google (${escapeHtml(state.googleOAuthEmail)}) — Kích hoạt ví $10 Credit của gói Google AI Pro để chạy ngay</div>
-        <div class="ai-vault-sub">
-          Tài khoản Gmail của bạn chưa có Project kích hoạt API. Hãy bấm mở <strong>Google AI Studio</strong>, chọn <em>"Claim monthly credits"</em> (nhận $10/tháng miễn phí đi kèm gói Google AI Pro), rồi bấm <strong>🔄 Đồng bộ lại từ Google</strong> (hoặc gắn gói GPT/Claude khác).
-        </div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0;">
-        <a href="https://aistudio.google.com/" target="_blank" class="btn btn-primary">🎁 Mở Google AI Studio nhận Credit ↗</a>
-        <button id="btnBannerSyncGoogle" type="button" class="btn btn-outline">🔄 Đồng bộ lại từ Google</button>
-        <button id="btnBannerOpenSettings" type="button" class="btn btn-outline">⚡ Gắn gói AI khác</button>
-      </div>
-    `;
-    $("btnBannerSyncGoogle")?.addEventListener("click", syncGoogleProjectsNow);
-    $("btnBannerOpenSettings")?.addEventListener("click", () => {
-      loadSettings();
-      $("testResultBox").classList.add("hidden");
-      $("modalSettings").classList.remove("hidden");
-    });
+function openProviderLoginPopup(prov) {
+  const urlMap = {
+    gemini: "https://aistudio.google.com/apikey",
+    openai: "https://platform.openai.com/api-keys",
+    claude: "https://console.anthropic.com/settings/keys",
+    deepseek: "https://platform.deepseek.com/api_keys",
+    groq: "https://console.groq.com/keys",
+    openrouter: "https://openrouter.ai/keys",
+  };
+  const inputMap = {
+    gemini: "setGeminiKey",
+    openai: "setOpenAIKey",
+    claude: "setClaudeKey",
+    deepseek: "setDeepSeekKey",
+    groq: "setGroqKey",
+    openrouter: "setOpenRouterKey",
+  };
+
+  if (prov === "gemini") {
+    // Nếu chủ web đã bật Google OAuth trực tiếp thì chạy OAuth 1 chạm, ngược lại mở cửa sổ đăng nhập Google Gemini ngay bên cạnh!
+    api("/api/auth/google/config")
+      .then((cfg) => {
+        if (cfg && cfg.configured) {
+          triggerGoogleSignIn();
+        } else {
+          _launchCenteredPopup(urlMap.gemini, "Google Gemini Login");
+          $(inputMap.gemini)?.focus();
+        }
+      })
+      .catch(() => {
+        _launchCenteredPopup(urlMap.gemini, "Google Gemini Login");
+        $(inputMap.gemini)?.focus();
+      });
     return;
   }
 
-  if (!connected.length || !hasActive) {
-    box.className = "ai-vault-banner missing";
-    box.innerHTML = `
-      <div style="flex:1;min-width:260px;">
-        <div class="ai-vault-title">🔵 Đăng nhập Tài khoản Google Để Dùng Ngay Gói AI Trả Phí Của Bạn (Không giới hạn Token)</div>
-        <div class="ai-vault-sub">
-          Chỉ cần <strong>Đăng nhập bằng Google</strong> là hệ thống tự động kết nối gói <strong>Google AI Pro / Cloud</strong> đã thanh toán trên Gmail của bạn (không cần nhập API Key), hoặc bạn có thể gắn thêm gói <strong>OpenAI GPT / Claude</strong> lưu theo tài khoản <strong>${escapeHtml(state.user?.email || "")}</strong>.
-        </div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0;">
-        <button id="btnBannerGoogleLogin" type="button" class="btn btn-primary">🔵 Đăng nhập bằng Google</button>
-        <button id="btnBannerOpenSettings" type="button" class="btn btn-outline">⚡ Gắn thêm GPT / Claude / Gói khác</button>
-      </div>
-    `;
-    $("btnBannerGoogleLogin")?.addEventListener("click", triggerGoogleSignIn);
-    $("btnBannerOpenSettings")?.addEventListener("click", () => {
-      loadSettings();
-      $("testResultBox").classList.add("hidden");
-      $("modalSettings").classList.remove("hidden");
-    });
+  const targetUrl = urlMap[prov];
+  if (targetUrl) {
+    _launchCenteredPopup(targetUrl, "AI Account Login");
+  }
+  const inpId = inputMap[prov];
+  if (inpId && $(inpId)) {
+    $(inpId).focus();
+  }
+}
+
+function _launchCenteredPopup(url, title) {
+  const w = 600;
+  const h = 700;
+  const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - w) / 2));
+  const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - h) / 2));
+  window.open(url, title, `width=${w},height=${h},left=${left},top=${top},noopener=no`);
+}
+
+function _applyModelToFormInputs(provider, deepModel, fastModel) {
+  $("setProvider").value = provider;
+  if (provider === "gemini") {
+    $("setGeminiDeep").value = deepModel;
+    $("setGeminiFast").value = fastModel;
+  } else if (provider === "openai") {
+    $("setOpenAIDeep").value = deepModel;
+    $("setOpenAIFast").value = fastModel;
+  } else if (provider === "claude") {
+    $("setClaudeDeep").value = deepModel;
+    $("setClaudeFast").value = fastModel;
+  } else if (provider === "deepseek") {
+    $("setDeepSeekDeep").value = deepModel;
+    $("setDeepSeekFast").value = fastModel;
+  }
+  updateProviderBoxes();
+}
+
+async function selectAgyModel(provider, deepModel, fastModel, displayLabel) {
+  state.openPickerId = "";
+  _applyModelToFormInputs(provider, deepModel, fastModel);
+  renderAgyModelPickers();
+
+  if (isProviderLinked(provider)) {
+    const payload = collectSettingsPayload();
+    setCachedSettings(payload);
+    try {
+      await api("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      await loadSettings();
+      const curProj = state.bundle?.project;
+      if (
+        state.currentProjectId &&
+        curProj &&
+        (curProj.status === "failed" || (ACTIVE_STATUSES.has(curProj.status) && !state.stepRunnerActive))
+      ) {
+        const pid = state.currentProjectId;
+        await ensureProjectRestoredIfColdStart(pid);
+        if (curProj.status === "failed") {
+          const resumed = await api(`/api/projects/${pid}/retry`, { method: "POST" });
+          applyBundleUpdate(resumed, true);
+        }
+        toast(`🔄 Đã chuyển sang ${displayLabel} — Tiếp tục chạy dự án!`);
+        driveStepPipeline(pid);
+      } else {
+        toast(`✓ Đã chọn model làm việc: ${displayLabel}`);
+      }
+    } catch (err) {
+      toast(`⚠️ ${err.message}`);
+    }
     return;
   }
 
-  const tierWarn =
-    state.accountTierStatus === "free_warning"
-      ? `<span class="badge badge-amber" style="margin-left:6px;">⚠️ Project chưa bật Paid Billing / $10 Credit gói Pro</span>`
-      : `<span class="badge badge-green" style="margin-left:6px;">♾️ Mở 100% Trần Token & Đọc Toàn Văn PDF</span>`;
+  // Nếu chưa liên kết tài khoản với hãng AI này -> Mở hộp thoại Đăng nhập & Liên kết siêu gọn cho đúng AI vừa chọn!
+  $("testResultBox").classList.add("hidden");
+  $("modalSettings").classList.remove("hidden");
+}
 
-  const pillsHtml = connected
-    .map((item) => {
-      const activeCls = item.is_active ? "active" : "";
-      const checkMark = item.is_active ? " ✓ Đang dùng" : "";
-      return `
-        <button
-          type="button"
-          class="paid-plan-pill ${activeCls}"
-          data-switch-prov="${escapeHtml(item.provider)}"
-          data-switch-cus="${escapeHtml(item.custom_id || "")}"
-          title="Chuyển sang dùng gói AI này"
-        >
-          <span>${escapeHtml(item.icon)}</span>
-          <span>${escapeHtml(item.label)}${checkMark}</span>
-        </button>
+function renderAgyModelPickers() {
+  const info = getActiveModelDisplayInfo();
+  const hosts = document.querySelectorAll(".agy-picker-host");
+  hosts.forEach((host) => {
+    const pickerId = host.getAttribute("data-agy-picker") || "create";
+    const isOpen = state.openPickerId === pickerId;
+    const dropDir = pickerId === "create" ? "drop-up" : "drop-down";
+    const dotCls = info.linked ? "ok" : "unlinked";
+    const subHint = info.linked ? "" : `<span class="agy-pill-sub">• Bấm để liên kết</span>`;
+
+    let popoverHtml = "";
+    if (isOpen) {
+      const groupsHtml = AGY_MODEL_GROUPS.map((grp) => {
+        const grpLinked = isProviderLinked(grp.provider);
+        const statusHtml = grpLinked
+          ? `<span class="agy-grp-status ok">● Đã liên kết</span>`
+          : `<span class="agy-grp-status unlinked">Liên kết khi chọn</span>`;
+        const itemsHtml = grp.models
+          .map((m) => {
+            const isSel = info.provider === grp.provider && info.deepModel === m.deep;
+            return `
+              <button
+                type="button"
+                class="agy-model-item ${isSel ? "selected" : ""}"
+                data-agy-prov="${escapeHtml(grp.provider)}"
+                data-agy-deep="${escapeHtml(m.deep)}"
+                data-agy-fast="${escapeHtml(m.fast)}"
+                data-agy-label="${escapeHtml(m.label)}"
+              >
+                <div class="agy-mi-left">
+                  <span class="agy-mi-name">${escapeHtml(grp.icon)} ${escapeHtml(m.label)}</span>
+                  <span class="agy-mi-tier">${escapeHtml(m.tierDesc)}</span>
+                </div>
+                <span class="agy-mi-right">${isSel ? "✓" : grpLinked ? "" : "Liên kết →"}</span>
+              </button>
+            `;
+          })
+          .join("");
+        return `<div class="agy-group-hdr"><span>${escapeHtml(grp.groupLabel)}</span>${statusHtml}</div>${itemsHtml}`;
+      }).join("");
+
+      popoverHtml = `
+        <div class="agy-popover ${dropDir}">
+          ${groupsHtml}
+          <div class="agy-popover-footer">
+            <button type="button" class="agy-manage-btn" data-agy-open-modal="1">🔗 Quản lý tài khoản AI đã liên kết...</button>
+          </div>
+        </div>
       `;
-    })
-    .join("");
+    }
 
-  box.className = "ai-vault-banner connected";
-  box.innerHTML = `
-    <div style="flex:1;min-width:260px;">
-      <div class="ai-vault-title">
-        ✅ Gói AI Đã Thanh Toán của tài khoản ${escapeHtml(state.googleOAuthEmail || state.user?.email || "")} ${tierWarn}
-      </div>
-      <div class="ai-vault-sub">Chọn bất kỳ gói AI trả phí nào bạn đã thanh toán trên tài khoản này:</div>
-      <div class="ai-vault-pills">${pillsHtml}</div>
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0;">
-      ${
-        !state.googleOAuthConnected
-          ? `<button id="btnBannerGoogleLink" type="button" class="btn btn-outline btn-sm">🔵 Kết nối Google</button>`
-          : `<button id="btnBannerSyncGoogleOk" type="button" class="btn btn-outline btn-sm">🔄 Đồng bộ Google</button>`
-      }
-      <button id="btnBannerManageAI" type="button" class="btn btn-outline btn-sm">⚙️ Quản lý / Thêm gói AI</button>
-    </div>
-  `;
+    host.innerHTML = `
+      <button type="button" class="agy-model-pill ${isOpen ? "open" : ""}" data-agy-toggle="${escapeHtml(pickerId)}" title="Chọn Model AI làm việc cho bạn">
+        <span class="agy-dot ${dotCls}"></span>
+        <span>${escapeHtml(info.icon)} ${escapeHtml(info.label)}</span>
+        ${subHint}
+        <span class="agy-caret">▾</span>
+      </button>
+      ${popoverHtml}
+    `;
 
-  box.querySelectorAll("button[data-switch-prov]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const nextProv = btn.getAttribute("data-switch-prov");
-      const nextCus = btn.getAttribute("data-switch-cus") || "";
-      try {
-        const res = await api("/api/settings/switch-provider", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ provider: nextProv, active_custom_id: nextCus || null }),
-        });
-        if (res.settings) setCachedSettings(res.settings);
-        await loadSettings();
-        toast(`⚡ Đã chuyển sang gói AI: ${btn.textContent.replace("✓ Đang dùng", "").trim()}`);
-      } catch (err) {
-        toast(`⚠️ ${err.message}`);
-      }
+    host.querySelector(`[data-agy-toggle="${pickerId}"]`)?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      state.openPickerId = state.openPickerId === pickerId ? "" : pickerId;
+      renderAgyModelPickers();
+    });
+
+    host.querySelectorAll("button[data-agy-prov]").forEach((itemBtn) => {
+      itemBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        selectAgyModel(
+          itemBtn.getAttribute("data-agy-prov"),
+          itemBtn.getAttribute("data-agy-deep"),
+          itemBtn.getAttribute("data-agy-fast"),
+          itemBtn.getAttribute("data-agy-label")
+        );
+      });
+    });
+
+    host.querySelector("button[data-agy-open-modal]")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      state.openPickerId = "";
+      renderAgyModelPickers();
+      loadSettings();
+      $("testResultBox").classList.add("hidden");
+      $("modalSettings").classList.remove("hidden");
     });
   });
+}
 
-  $("btnBannerGoogleLink")?.addEventListener("click", triggerGoogleSignIn);
-  $("btnBannerSyncGoogleOk")?.addEventListener("click", syncGoogleProjectsNow);
-  $("btnBannerManageAI")?.addEventListener("click", () => {
-    loadSettings();
-    $("testResultBox").classList.add("hidden");
-    $("modalSettings").classList.remove("hidden");
-  });
+function renderAiAccountVaultBanner() {
+  renderAgyModelPickers();
 }
 
 /* ==================== SETTINGS ==================== */
@@ -639,12 +831,11 @@ async function loadSettings() {
       ollama: "Ollama",
       custom: activeCus?.name ? activeCus.name.slice(0, 12) : "Custom AI",
     };
-    $("providerBadge").textContent = hasConfiguredCurrentProviderKey()
-      ? (badgeMap[s.provider] || s.provider)
-      : "Chưa gắn AI";
-    $("providerBadge").className = hasConfiguredCurrentProviderKey() ? "badge badge-green" : "badge badge-amber";
+    const activeInfo = getActiveModelDisplayInfo();
+    $("providerBadge").textContent = activeInfo.linked ? activeInfo.label : "Liên kết AI";
+    $("providerBadge").className = activeInfo.linked ? "badge badge-green" : "badge badge-amber";
     renderGoogleOAuthModalBox();
-    renderAiAccountVaultBanner();
+    renderAgyModelPickers();
   } catch (e) {
     console.error(e);
   }
@@ -694,9 +885,48 @@ function updateProviderBoxes() {
   $("cfgOpenRouter").classList.toggle("hidden", p !== "openrouter");
   $("cfgOllama").classList.toggle("hidden", p !== "ollama");
   $("cfgCustom").classList.toggle("hidden", p !== "custom");
+
+  $("advModelsGemini")?.classList.toggle("hidden", p !== "gemini");
+  $("advModelsOpenAI")?.classList.toggle("hidden", p !== "openai");
+  $("advModelsClaude")?.classList.toggle("hidden", p !== "claude");
+  $("advModelsOther")?.classList.toggle("hidden", !["deepseek", "groq", "openrouter"].includes(p));
+
   document.querySelectorAll(".provider-card").forEach((card) => {
     card.classList.toggle("active", card.getAttribute("data-provider") === p);
   });
+
+  // Cập nhật trạng thái Đã liên kết / Chưa liên kết trên 3 thẻ lớn
+  const statusTargets = [
+    ["gemini", "linkStateGemini", "geminiConnectedNotice", "Google Gemini"],
+    ["openai", "linkStateOpenAI", "openaiConnectedNotice", "ChatGPT (OpenAI)"],
+    ["claude", "linkStateClaude", "claudeConnectedNotice", "Claude (Anthropic)"],
+  ];
+  for (const [provId, badgeId, noticeId, label] of statusTargets) {
+    const linked = isProviderLinked(provId);
+    const badgeEl = $(badgeId);
+    if (badgeEl) {
+      badgeEl.textContent = linked ? "✓ Đã liên kết" : "Chưa liên kết";
+      badgeEl.classList.toggle("linked", linked);
+    }
+    const noticeEl = $(noticeId);
+    if (noticeEl) {
+      noticeEl.classList.toggle("hidden", !linked);
+      if (linked) {
+        noticeEl.textContent =
+          provId === "gemini" && state.googleOAuthConnected && state.googleOAuthEmail
+            ? `✅ Đã liên kết với tài khoản Google (${state.googleOAuthEmail})`
+            : `✅ Đã liên kết tài khoản ${label} — Sẵn sàng sử dụng!`;
+      }
+    }
+  }
+
+  const info = getActiveModelDisplayInfo();
+  const saveBtn = $("btnSaveSettings");
+  if (saveBtn) {
+    saveBtn.textContent = info.linked
+      ? `✅ Sử dụng ${info.label}`
+      : `🔗 Liên kết & Sử dụng ${info.label}`;
+  }
 }
 
 function collectSettingsPayload() {
@@ -1845,7 +2075,7 @@ function initEvents() {
       await loadSettings();
       $("testResultBox").classList.add("hidden");
       $("modalSettings").classList.remove("hidden");
-      toast("🔵 Vui lòng Đăng nhập bằng Google hoặc gắn Gói AI đã thanh toán của bạn trước khi chạy dự án!");
+      toast("🤖 Vui lòng chọn và liên kết Trợ lý AI (Gemini, ChatGPT hoặc Claude) để bắt đầu làm việc!");
       return;
     }
     const btn = $("btnSubmitCreate");
@@ -2229,6 +2459,26 @@ function initEvents() {
     }
   });
 
+  // Đóng menu chọn Model kiểu Antigravity khi bấm ra ngoài
+  document.addEventListener("click", () => {
+    if (state.openPickerId) {
+      state.openPickerId = "";
+      renderAgyModelPickers();
+    }
+  });
+
+  // Các nút "Đăng nhập tài khoản [Gemini / ChatGPT / Claude...]" mở thẳng cửa sổ đăng nhập hãng đó
+  ["setGeminiKey", "setOpenAIKey", "setClaudeKey", "setDeepSeekKey", "setGroqKey", "setOpenRouterKey"].forEach((id) => {
+    $(id)?.addEventListener("input", () => updateProviderBoxes());
+  });
+
+  $("btnPopupLoginGemini")?.addEventListener("click", () => openProviderLoginPopup("gemini"));
+  $("btnPopupLoginOpenAI")?.addEventListener("click", () => openProviderLoginPopup("openai"));
+  $("btnPopupLoginClaude")?.addEventListener("click", () => openProviderLoginPopup("claude"));
+  $("btnPopupLoginDeepSeek")?.addEventListener("click", () => openProviderLoginPopup("deepseek"));
+  $("btnPopupLoginGroq")?.addEventListener("click", () => openProviderLoginPopup("groq"));
+  $("btnPopupLoginOpenRouter")?.addEventListener("click", () => openProviderLoginPopup("openrouter"));
+
   $("btnOpenSettings").addEventListener("click", () => {
     loadSettings();
     $("testResultBox").classList.add("hidden");
@@ -2238,32 +2488,66 @@ function initEvents() {
 
   $("btnSaveSettings").addEventListener("click", async () => {
     const payload = collectSettingsPayload();
-    setCachedSettings(payload);
-    await api("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    await loadSettings();
-    $("modalSettings").classList.add("hidden");
+    const box = $("testResultBox");
+    const btn = $("btnSaveSettings");
+    const info = getActiveModelDisplayInfo();
 
-    // Nếu người dùng đang mở 1 dự án bị tạm dừng (do hết quota model cũ hoặc bấm Tạm dừng) -> tự động chạy tiếp ngay bằng model mới!
-    const curProj = state.bundle?.project;
-    if (
-      state.currentProjectId &&
-      curProj &&
-      (curProj.status === "failed" || (ACTIVE_STATUSES.has(curProj.status) && !state.stepRunnerActive))
-    ) {
-      const pid = state.currentProjectId;
-      await ensureProjectRestoredIfColdStart(pid);
-      if (curProj.status === "failed") {
-        const resumed = await api(`/api/projects/${pid}/retry`, { method: "POST" });
-        applyBundleUpdate(resumed, true);
+    if (!isProviderLinked(payload.provider)) {
+      box.className = "test-result err";
+      box.textContent = "⚠️ Vui lòng bấm nút Đăng nhập ở Bước 1 và dán mã liên kết của bạn vào ô bên trên trước khi hoàn tất.";
+      box.classList.remove("hidden");
+      return;
+    }
+
+    const prevBtnText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = `⏳ Đang xác thực liên kết ${info.label}...`;
+    box.className = "test-result";
+    box.textContent = `⏳ Đang kết nối thử với ${info.label}...`;
+    box.classList.remove("hidden");
+
+    try {
+      await api("/api/settings/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      setCachedSettings(payload);
+      await api("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      await loadSettings();
+      box.classList.add("hidden");
+      $("modalSettings").classList.add("hidden");
+
+      const curProj = state.bundle?.project;
+      if (
+        state.currentProjectId &&
+        curProj &&
+        (curProj.status === "failed" || (ACTIVE_STATUSES.has(curProj.status) && !state.stepRunnerActive))
+      ) {
+        const pid = state.currentProjectId;
+        await ensureProjectRestoredIfColdStart(pid);
+        if (curProj.status === "failed") {
+          const resumed = await api(`/api/projects/${pid}/retry`, { method: "POST" });
+          applyBundleUpdate(resumed, true);
+        }
+        toast(`🔄 Đã liên kết ${info.label} — Tự động chạy tiếp dự án!`);
+        driveStepPipeline(pid);
+      } else {
+        toast(`✅ Đã liên kết & chọn model làm việc: ${info.label}`);
       }
-      toast(`🔄 Đã đổi sang ${payload.provider.toUpperCase()} — Tự động chạy tiếp dự án từ điểm dừng!`);
-      driveStepPipeline(pid);
-    } else {
-      toast("Đã lưu cấu hình nguồn AI.");
+    } catch (err) {
+      box.className = "test-result err";
+      box.textContent = `✕ Chưa thể liên kết: ${err.message}`;
+      box.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      updateProviderBoxes();
+      if (!btn.textContent) btn.textContent = prevBtnText;
     }
   });
 
@@ -2371,8 +2655,8 @@ function initAuthEvents() {
       await refreshProjectList();
       toast(
         res.user.role === "admin"
-          ? "🎉 Đăng ký thành công với quyền Quản trị viên (Admin)! Hãy kết nối gói AI trả phí của bạn."
-          : "🎉 Tạo tài khoản thành công! Hãy Đăng nhập bằng Google hoặc gắn gói AI trả phí của bạn."
+          ? "🎉 Đăng ký thành công (Admin)! Hãy chọn Model AI (Gemini / ChatGPT / Claude) ở thanh dưới để bắt đầu."
+          : "🎉 Tạo tài khoản thành công! Hãy chọn Model AI (Gemini / ChatGPT / Claude) ở thanh dưới để liên kết."
       );
     } catch (err) {
       errBox.textContent = err.message;
