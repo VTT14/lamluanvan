@@ -1288,20 +1288,37 @@ function _startExecTelemetry(project) {
       if (cusObj?.name) prov = cusObj.name;
     } catch {}
   }
-  const modelMap = {
-    openai: s.openai_deep_model || "gpt-6.2-astra",
-    claude: s.claude_deep_model || "claude-opus-5-5",
-    deepseek: s.deepseek_deep_model || "deepseek-v4-pro",
-    groq: s.groq_deep_model || "openai/gpt-oss-120b",
-    openrouter: s.openrouter_deep_model || "anthropic/claude-sonnet-5-5",
-    ollama: s.ollama_model || "qwen3.8:27b",
-    gemini: s.gemini_deep_model || "gemini-4-carbon",
-    custom: cusObj?.deep_model || cusObj?.fast_model || "custom-model",
-  };
+  const isFastDept = ["analyzing_inputs", "generating_outline", "researching", "extracting_evidence"].includes(project?.status || "");
+  const modelMap = isFastDept
+    ? {
+        openai: "gpt-6.2-sol",
+        claude: "claude-sonnet-5-5",
+        deepseek: s.deepseek_fast_model || "deepseek-flash",
+        groq: s.groq_fast_model || "openai/gpt-oss-20b",
+        openrouter: s.openrouter_fast_model || "google/gemini-4-hydrogen",
+        ollama: s.ollama_model || "qwen3.8:27b",
+        gemini: (s.gemini_fast_model && s.gemini_fast_model !== "gemini-4-carbon") ? s.gemini_fast_model : "gemini-4-hydrogen",
+        custom: cusObj?.fast_model || cusObj?.deep_model || "custom-model",
+      }
+    : {
+        openai: s.openai_deep_model || "gpt-6.3-astra",
+        claude: s.claude_deep_model || "claude-opus-5-5",
+        deepseek: s.deepseek_deep_model || "deepseek-v4-pro",
+        groq: s.groq_deep_model || "openai/gpt-oss-120b",
+        openrouter: s.openrouter_deep_model || "anthropic/claude-opus-5-5",
+        ollama: s.ollama_model || "qwen3.8:27b",
+        gemini: s.gemini_deep_model || "gemini-4-carbon",
+        custom: cusObj?.deep_model || cusObj?.fast_model || "custom-model",
+      };
   const mdl = modelMap[s.provider || "gemini"] || "gemini-4-hydrogen";
   $("apiExecModelPill").textContent = `⚡ ${prov} • ${mdl}`;
-  const [stLabel] = STATUS_LABELS[project?.status] || ["Đang kết nối API..."];
-  $("apiExecTitle").textContent = stLabel;
+  const [baseStLabel] = STATUS_LABELS[project?.status] || ["Đang kết nối API..."];
+  const qa = project?.qa_report || {};
+  const extraCount =
+    project?.status === "extracting_evidence" && qa.extract_total_sources
+      ? ` (${qa.extract_done_sources || 0}/${qa.extract_total_sources} tài liệu — 4 luồng song song)`
+      : "";
+  $("apiExecTitle").textContent = baseStLabel + extraCount;
 
   if (!state.execTimerHandle) {
     state.execStartTs = Date.now();
@@ -1406,6 +1423,9 @@ async function driveStepPipeline(projectId) {
   state.stepRunnerActive = true;
   state.pauseRequested = false;
   $("liveIndicator").classList.remove("hidden");
+  if (state.bundle?.project) {
+    renderHeaderAndDepartments();
+  }
   _startExecTelemetry(state.bundle?.project);
 
   let transientRetries = 0;
@@ -1490,7 +1510,9 @@ function computeProgressPercent(p, sections) {
   if (p.status === "generating_outline") return 20;
   if (p.status === "awaiting_outline_confirm") return 26;
   if (p.status === "researching") return 38;
-  if (p.status === "extracting_evidence") return 52;
+  if (p.status === "extracting_evidence") {
+    return Number(p.qa_report?.extract_progress_pct || 42);
+  }
   if (p.status === "writing") {
     const total = Math.max((sections || []).length, 1);
     const done = (sections || []).filter((s) => s.status === "written" || s.status === "completed").length;

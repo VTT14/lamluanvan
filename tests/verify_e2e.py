@@ -309,6 +309,18 @@ def run_verification() -> None:
                 data={"is_sample": "false"},
                 files={"file": ("Tai_lieu_khao_sat_2025.txt", _make_reference_doc_txt())},
             )
+            client.post(
+                f"/api/projects/{proj_id}/upload",
+                headers=mem_hdr,
+                data={"is_sample": "false"},
+                files={"file": ("Bai_bao_ngan_so_2.txt", _make_reference_doc_txt())},
+            )
+            client.post(
+                f"/api/projects/{proj_id}/upload",
+                headers=mem_hdr,
+                data={"is_sample": "false"},
+                files={"file": ("Tai_lieu_chuyen_sau_55KB.txt", (_make_reference_doc_txt() * 260))},
+            )
 
             step1 = client.post(f"/api/projects/{proj_id}/run-step", headers=mem_hdr, json={}).json()
             assert step1["project"]["status"] == "awaiting_sample_choice"

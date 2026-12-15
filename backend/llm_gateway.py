@@ -351,6 +351,9 @@ class LLMGateway:
             )
             if any(model.startswith(dep) for dep in old_gem_prefixes):
                 model = "gemini-4-carbon" if is_deep else "gemini-4-hydrogen"
+            # Ở Phòng 1-3 (tier='fast' đọc lọc JSON số lượng lớn), tự động dùng Gemini 4 Hydrogen tốc độ cao thay vì Carbon để không bị nghẽn suy luận
+            if not is_deep and model == "gemini-4-carbon":
+                model = "gemini-4-hydrogen"
             return model
         if self.provider == "openai":
             model = (
@@ -359,6 +362,8 @@ class LLMGateway:
             old_oai_prefixes = ("gpt-3.5", "gpt-4", "gpt-5", "o1", "o3", "o4", "chatgpt-4o")
             if any(model.startswith(dep) for dep in old_oai_prefixes):
                 model = "gpt-6.3-astra" if is_deep else "gpt-6.2-sol"
+            if not is_deep and model in ("gpt-6.3-astra", "gpt-6.2-astra"):
+                model = "gpt-6.2-sol"
             return model
         if self.provider == "claude":
             model = (
@@ -374,6 +379,8 @@ class LLMGateway:
             )
             if any(model.startswith(dep) for dep in old_claude_prefixes):
                 model = "claude-opus-5-5" if is_deep else "claude-sonnet-5-5"
+            if not is_deep and model in ("claude-fable-5-2", "claude-opus-5-5"):
+                model = "claude-sonnet-5-5"
             return model
         if self.provider == "deepseek":
             model = (
@@ -613,13 +620,25 @@ class LLMGateway:
             )
         )
 
-    def _build_gemini_gen_config(self, candidate_model: str, tier: str, temperature: float) -> dict[str, Any]:
+    def _build_gemini_gen_config(
+        self,
+        candidate_model: str,
+        tier: str,
+        temperature: float,
+        structured_json_cap: int = 0,
+    ) -> dict[str, Any]:
         cfg: dict[str, Any] = {}
-        if self.max_output_tokens > 0:
+        if structured_json_cap > 0:
+            # Giới hạn an toàn cho JSON có cấu trúc để ngăn model lặp vô tận trên bảng số liệu PDF (vẫn mở không giới hạn ở Phòng 4 viết bài!)
+            cfg["max_output_tokens"] = structured_json_cap
+        elif self.max_output_tokens > 0:
             cfg["max_output_tokens"] = self.max_output_tokens
         if candidate_model.startswith("gemini-4"):
-            # Tác vụ đọc lọc / lập JSON (tier='fast') dùng thinking_level='low' phản hồi trong 4-7s; tác vụ viết sâu dùng mức người dùng chọn ('medium'/'high')
-            cfg["thinking_level"] = "low" if tier == "fast" else self.thinking_level
+            # Bóc tách JSON (structured_json_cap > 0) dùng 'minimal' để phản hồi tức thì 3-6s; viết bài sâu dùng mức người dùng chọn
+            if structured_json_cap > 0 or tier == "fast":
+                cfg["thinking_level"] = "minimal"
+            else:
+                cfg["thinking_level"] = self.thinking_level
         else:
             cfg["temperature"] = temperature
         return cfg
@@ -639,22 +658,24 @@ class LLMGateway:
             else [primary_model]
         )
         last_exc: Exception | None = None
-        deadline = time.monotonic() + 240.0
+        deadline = time.monotonic() + (55.0 if want_json else 240.0)
 
         for mdl in models_to_try:
             for attempt in range(2):
                 remaining = deadline - time.monotonic()
-                if remaining <= 8.0:
+                if remaining <= 5.0:
                     break
                 use_stream = not want_json
                 kwargs_oai: dict[str, Any] = {
                     "model": mdl,
                     "messages": messages,
-                    "timeout": min(210.0, remaining),
+                    "timeout": min(38.0 if want_json else 210.0, remaining),
                 }
                 if use_stream:
                     kwargs_oai["stream"] = True
-                if self.max_output_tokens > 0:
+                if want_json:
+                    kwargs_oai["max_tokens"] = 4096
+                elif self.max_output_tokens > 0:
                     kwargs_oai["max_tokens"] = self.max_output_tokens
                 kwargs_oai["temperature"] = temperature
                 if want_json and self.provider in ("openai", "deepseek", "groq", "ollama"):
@@ -879,21 +900,27 @@ class LLMGateway:
         if self.provider == "gemini":
             client = self._get_gemini_client()
             last_exc: Exception | None = None
-            deadline = time.monotonic() + 240.0
+            deadline = time.monotonic() + 55.0
 
             models_chain = self._gemini_fallback_chain(model, tier=tier)
             for candidate_model in models_chain:
-                gen_cfg = self._build_gemini_gen_config(candidate_model, tier=tier, temperature=temperature)
+                gen_cfg = self._build_gemini_gen_config(
+                    candidate_model,
+                    tier=tier,
+                    temperature=temperature,
+                    structured_json_cap=4096,
+                )
                 for attempt in range(2 if len(models_chain) == 1 else 1):
                     remaining = deadline - time.monotonic()
-                    if remaining <= 8.0:
+                    if remaining <= 5.0:
                         break
                     kwargs: dict[str, Any] = {
                         "model": candidate_model,
                         "input": prompt,
                         "store": False,
                         "generation_config": gen_cfg,
-                        "timeout": min(210.0, remaining),
+                        "timeout": min(36.0, remaining),
+                        "automatic_continuation": False,
                         "response_format": {
                             "type": "text",
                             "mime_type": "application/json",
@@ -903,17 +930,20 @@ class LLMGateway:
                     if system_instruction:
                         kwargs["system_instruction"] = system_instruction
                     try:
-                        raw_out = self._consume_gemini_stream_or_unary(client, kwargs)
-                        raw_json = _strip_json_fences(raw_out or "{}")
-                        return schema_model.model_validate_json(raw_json)
+                        interaction = client.interactions.create(**kwargs)
+                        raw_json = _strip_json_fences(interaction.output_text or "{}")
+                        try:
+                            return schema_model.model_validate_json(raw_json)
+                        except Exception:
+                            return schema_model.model_validate_json(_repair_truncated_json(interaction.output_text or "{}"))
                     except Exception as exc:
                         last_exc = exc
                         err_s = str(exc)
                         if "thinking_level" in err_s.lower() and "thinking_level" in gen_cfg:
                             gen_cfg.pop("thinking_level", None)
                             try:
-                                raw_out = self._consume_gemini_stream_or_unary(client, kwargs)
-                                raw_json = _strip_json_fences(raw_out or "{}")
+                                interaction = client.interactions.create(**kwargs)
+                                raw_json = _strip_json_fences(interaction.output_text or "{}")
                                 return schema_model.model_validate_json(raw_json)
                             except Exception as exc_tl:
                                 last_exc = exc_tl
@@ -922,16 +952,16 @@ class LLMGateway:
                         if ("SERVICE_DISABLED" in err_s or "generativelanguage.googleapis.com" in err_s) and not (self.settings.get("gemini_api_key") or "").strip():
                             try:
                                 v_client = self._get_gemini_client(force_vertex=True)
-                                raw_out = self._consume_gemini_stream_or_unary(v_client, kwargs)
-                                raw_json = _strip_json_fences(raw_out or "{}")
+                                interaction = v_client.interactions.create(**kwargs)
+                                raw_json = _strip_json_fences(interaction.output_text or "{}")
                                 return schema_model.model_validate_json(raw_json)
                             except Exception as v_exc:
                                 last_exc = v_exc
                         if self._is_transient_overload(exc):
-                            time.sleep(1.2)
+                            time.sleep(1.0)
                             continue
                         raise
-            raise last_exc or TimeoutError("Hết thời gian chờ phản hồi từ Gemini API.")
+            raise last_exc or TimeoutError("Hết thời gian chờ bóc tách dữ liệu từ Gemini API.")
 
         schema_prompt = (
             f"{prompt}\n\n"
@@ -946,6 +976,7 @@ class LLMGateway:
                 prompt=schema_prompt,
                 system_instruction=system_instruction,
                 temperature=temperature,
+                use_stream=False,
             )
             for candidate_json in (_strip_json_fences(raw), _repair_truncated_json(raw)):
                 try:
