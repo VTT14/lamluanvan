@@ -104,6 +104,17 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def no_stale_cache_middleware(request: Request, call_next):
+    response = await call_next(request)
+    p = request.url.path
+    if p == "/" or p.startswith("/static/") or p.startswith("/api/"):
+        if "Cache-Control" not in response.headers or p == "/" or p.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+    return response
+
+
 # ==================== SCHEMAS ====================
 class RegisterPayload(BaseModel):
     email: str
@@ -1000,6 +1011,7 @@ def api_run_next_step_stream(
 
     def _event_gen() -> Iterator[str]:
         t0 = time.monotonic()
+        yield ": ping\n\n"
         yield f"data: {json.dumps({'type': 'started'}, ensure_ascii=False)}\n\n"
 
         result_q: queue.Queue[tuple[bool, Any]] = queue.Queue()
@@ -1017,7 +1029,7 @@ def api_run_next_step_stream(
 
         while True:
             try:
-                ok, val = result_q.get(timeout=3.5)
+                ok, val = result_q.get(timeout=2.5)
                 if ok:
                     yield f"data: {json.dumps({'type': 'done', 'result': val}, ensure_ascii=False)}\n\n"
                 else:
@@ -1027,7 +1039,16 @@ def api_run_next_step_stream(
                 elapsed = int(time.monotonic() - t0)
                 recent_logs = get_logs(project_id, after_id=0)
                 latest_msg = recent_logs[-1]["message"] if recent_logs else "Đang suy luận & xử lý..."
-                hb = {"type": "heartbeat", "elapsed": elapsed, "latest_log": latest_msg}
+                proj_now = get_project(project_id) or {}
+                cards_cnt = len(list_evidence_cards(project_id)) if proj_now.get("status") == "extracting_evidence" else None
+                hb = {
+                    "type": "heartbeat",
+                    "elapsed": elapsed,
+                    "latest_log": latest_msg,
+                    "status": proj_now.get("status"),
+                    "qa_report": proj_now.get("qa_report") or {},
+                    "cards_count": cards_cnt,
+                }
                 yield f"data: {json.dumps(hb, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(

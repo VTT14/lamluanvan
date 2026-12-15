@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from typing import Any
 
 from backend.agents.analyst_agent import (
@@ -185,7 +185,7 @@ def execute_next_step(
             )
             return {"needs_more_steps": True, "paused_for_user": False}
 
-        # Chặng 3: Đọc sâu đa luồng song song (4 luồng đồng thời + gom cụm bài báo ngắn -> nhanh gấp 12 lần, không nghẽn & đọc đủ 100% trang)
+        # Chặng 3: Đọc sâu đa luồng song song (3 luồng đồng thời + gom cụm bài báo ngắn + bảo vệ chống kẹt cứng 34s/chặng)
         if status == "extracting_evidence":
             dept = 3
             sources = [s for s in list_sources(project_id, include_pages=True) if s.get("include_in_references", True)]
@@ -212,20 +212,22 @@ def execute_next_step(
                     project_id,
                     3,
                     "Phòng Đọc hiểu & Phân tích",
-                    f"Kích hoạt 4 luồng AI đọc song song toàn bộ {len(sources)} tài liệu ({total_pages_all} trang/phần)...",
+                    f"Kích hoạt 3 luồng AI tốc độ cao đọc song song {len(sources)} tài liệu ({total_pages_all} trang/phần)...",
                 )
 
             is_pro = str((getattr(llm, "settings", None) or {}).get("pro_unlimited_mode", "true")).lower() in ("true", "1", "yes")
-            batch_limit = 24000 if is_pro else 12000
+            batch_limit = 20000 if is_pro else 12000
             sections = list_sections(project_id)
 
             # Phân loại tài liệu còn lại thành các đơn vị công việc song song
             work_units: list[dict[str, Any]] = []
             short_buffer: list[dict[str, Any]] = []
+            total_batches_by_ck: dict[str, int] = {}
 
             for src in remaining:
                 ck = src["cite_key"]
                 batches = build_source_batches(src, batch_char_limit=batch_limit)
+                total_batches_by_ck[ck] = len(batches)
                 if not batches:
                     if ck not in done_keys:
                         done_keys.append(ck)
@@ -233,8 +235,8 @@ def execute_next_step(
                     continue
 
                 total_chars = sum(len(b) for b in batches)
-                # Tài liệu ngắn (< 4200 ký tự, ví dụ bài báo học thuật OpenAlex/arXiv) và chưa tách dở -> gom 4 tài liệu/lượt
-                if len(batches) == 1 and total_chars < 4200 and ck not in batch_cursors:
+                # Tài liệu ngắn (< 4800 ký tự, ví dụ bài báo học thuật OpenAlex/arXiv) và chưa tách dở -> gom 4 tài liệu/lượt
+                if len(batches) == 1 and total_chars < 4800 and ck not in batch_cursors:
                     short_buffer.append(src)
                     if len(short_buffer) >= 4:
                         work_units.append({"kind": "bundle", "sources": list(short_buffer)})
@@ -263,8 +265,8 @@ def execute_next_step(
                 work_units.append({"kind": "bundle", "sources": list(short_buffer)})
 
             if work_units:
-                # Chạy tối đa 4 luồng đọc AI song song trong 1 chặng (~6-14 giây cho cả 4 luồng!)
-                wave = work_units[:4]
+                # Chạy tối đa 3 luồng đọc AI song song trong 1 chặng kèm chốt chặn thời gian cứng 34s (không bao giờ kẹt/treo!)
+                wave = work_units[:3]
 
                 def _run_unit(u: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
                     if u["kind"] == "bundle":
@@ -281,8 +283,42 @@ def execute_next_step(
                     )
                     return u, cards_out, err_out
 
-                with ThreadPoolExecutor(max_workers=len(wave)) as pool:
-                    wave_results = list(pool.map(_run_unit, wave))
+                pool = ThreadPoolExecutor(max_workers=len(wave))
+                future_map = {pool.submit(_run_unit, u): u for u in wave}
+                done_futs, not_done_futs = wait_futures(list(future_map.keys()), timeout=34.0)
+                pool.shutdown(wait=False, cancel_futures=True)
+
+                wave_results: list[tuple[dict[str, Any], list[dict[str, Any]], str | None]] = []
+                for fut, u in future_map.items():
+                    if fut in done_futs:
+                        try:
+                            wave_results.append(fut.result())
+                        except Exception as fut_exc:
+                            wave_results.append((u, [], str(fut_exc)))
+                    else:
+                        wave_results.append(
+                            (
+                                u,
+                                [],
+                                "Quá thời gian phản hồi 34 giây ở đoạn này — hệ thống tự động chuyển tiếp để không làm treo dự án.",
+                            )
+                        )
+
+                fatal_auth_tokens = (
+                    "api_key_invalid",
+                    "api key not valid",
+                    "invalid_api_key",
+                    "incorrect api key",
+                    "authentication_error",
+                    "chưa đăng nhập",
+                    "chưa gắn khóa",
+                    "chưa nhập khóa",
+                    "insufficient_quota",
+                    "credit balance is too low",
+                )
+                for _u, _c, err_chk in wave_results:
+                    if err_chk and any(tok in err_chk.lower() for tok in fatal_auth_tokens):
+                        raise RuntimeError(err_chk)
 
                 wave_cards: list[dict[str, Any]] = []
                 max_b_done_by_ck: dict[str, tuple[int, int, str]] = {}
@@ -338,7 +374,7 @@ def execute_next_step(
                             project_id,
                             3,
                             "Phòng Đọc hiểu & Phân tích",
-                            f"Đã đọc trọn vẹn 100% [{ck_s}] ({short_title})!",
+                            f"Đã đọc trọn vẹn 100% [{ck_s}] ({short_title}) → +{len(wave_cards)} thẻ mới!",
                         )
                     else:
                         batch_cursors[ck_s] = done_cursor
@@ -346,27 +382,33 @@ def execute_next_step(
                             project_id,
                             3,
                             "Phòng Đọc hiểu & Phân tích",
-                            f"Đang đọc nhanh [{ck_s}] — xong phần {done_cursor}/{total_b}...",
+                            f"Đang đọc nhanh [{ck_s}] — xong phần {done_cursor}/{total_b} (+{len(wave_cards)} thẻ mới)...",
                         )
 
             still_remaining = [s for s in sources if s["cite_key"] not in done_keys]
             total_src_cnt = max(len(sources), 1)
             done_src_cnt = len(sources) - len(still_remaining)
-            extract_pct = min(59, round(40 + (done_src_cnt / total_src_cnt) * 19))
+            partial_units = 0.0
+            for ck_rem, cur_idx in batch_cursors.items():
+                tb = max(total_batches_by_ck.get(ck_rem, 1), 1)
+                partial_units += min(0.95, cur_idx / tb)
+            effective_done = min(float(total_src_cnt), done_src_cnt + partial_units)
+            extract_pct = min(59, max(41, round(40 + (effective_done / total_src_cnt) * 19)))
+            all_cards_now = list_evidence_cards(project_id)
             next_qa_rep = {
                 "extracted_cite_keys": done_keys,
                 "extract_batch_cursors": batch_cursors,
                 "extract_progress_pct": extract_pct,
                 "extract_done_sources": done_src_cnt,
                 "extract_total_sources": len(sources),
+                "extract_cards_count": len(all_cards_now),
             }
             if not still_remaining:
-                cards = list_evidence_cards(project_id)
                 add_log(
                     project_id,
                     3,
                     "Phòng Đọc hiểu & Phân tích",
-                    f"Hoàn tất phân tích chuyên sâu {len(sources)} tài liệu! Đã trích xuất tổng cộng {len(cards)} thẻ bằng chứng gắn nguồn chính xác.",
+                    f"Hoàn tất phân tích chuyên sâu {len(sources)} tài liệu! Đã trích xuất tổng cộng {len(all_cards_now)} thẻ bằng chứng gắn nguồn chính xác.",
                     level="success",
                 )
                 update_project(

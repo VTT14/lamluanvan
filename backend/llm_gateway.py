@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from typing import Any, Type, TypeVar
 
@@ -296,10 +297,11 @@ class LLMGateway:
         else:
             self.provider = self.raw_provider
 
+        self._oauth_lock = threading.Lock()
         self.is_pro_unlimited = str(self.settings.get("pro_unlimited_mode", "true")).lower() in ("true", "1", "yes")
         self.allow_fallback = str(self.settings.get("allow_model_fallback", "false")).lower() in ("true", "1", "yes")
         raw_think = str(self.settings.get("thinking_level") or "medium").strip().lower()
-        self.thinking_level = raw_think if raw_think in ("minimal", "low", "medium", "high") else "medium"
+        self.thinking_level = raw_think if raw_think in ("minimal", "low", "medium", "high", "xhigh") else "medium"
         raw_max_tok = self.settings.get("max_output_tokens")
         try:
             self.max_output_tokens = int(raw_max_tok) if raw_max_tok not in (None, "") else 0
@@ -351,8 +353,8 @@ class LLMGateway:
             )
             if any(model.startswith(dep) for dep in old_gem_prefixes):
                 model = "gemini-4-carbon" if is_deep else "gemini-4-hydrogen"
-            # Ở Phòng 1-3 (tier='fast' đọc lọc JSON số lượng lớn), tự động dùng Gemini 4 Hydrogen tốc độ cao thay vì Carbon để không bị nghẽn suy luận
-            if not is_deep and model == "gemini-4-carbon":
+            # Ở Phòng 1-3 (tier='fast' đọc lọc JSON số lượng lớn), tự động dùng Gemini 4 Hydrogen (thinking_level='low') tốc độ cao thay vì Carbon/Neon
+            if not is_deep and model in ("gemini-4-carbon", "gemini-4-neon"):
                 model = "gemini-4-hydrogen"
             return model
         if self.provider == "openai":
@@ -411,57 +413,58 @@ class LLMGateway:
         """Returns (fresh_access_token, user_gcp_project_id) if the user logged in via Google OAuth."""
         if self.custom_profile is not None:
             return None
-        access_tok = str(self.settings.get("google_oauth_access_token") or "").strip()
-        refresh_tok = str(self.settings.get("google_oauth_refresh_token") or "").strip()
-        if not access_tok and not refresh_tok:
-            return None
+        with self._oauth_lock:
+            access_tok = str(self.settings.get("google_oauth_access_token") or "").strip()
+            refresh_tok = str(self.settings.get("google_oauth_refresh_token") or "").strip()
+            if not access_tok and not refresh_tok:
+                return None
 
-        try:
-            expires_at = int(float(self.settings.get("google_oauth_expires_at") or 0))
-        except Exception:
-            expires_at = 0
+            try:
+                expires_at = int(float(self.settings.get("google_oauth_expires_at") or 0))
+            except Exception:
+                expires_at = 0
 
-        uid = str(self.settings.get("_user_id") or "").strip()
-        if refresh_tok and (not access_tok or (expires_at > 0 and time.time() >= expires_at - 120)):
-            refreshed = refresh_google_access_token(refresh_tok)
-            access_tok = refreshed["access_token"]
-            new_exp = str(refreshed["expires_at"])
-            self.settings["google_oauth_access_token"] = access_tok
-            self.settings["google_oauth_expires_at"] = new_exp
-            if uid:
-                save_user_settings(
-                    uid,
-                    {
-                        "google_oauth_access_token": access_tok,
-                        "google_oauth_expires_at": new_exp,
-                    },
-                )
-
-        if not access_tok:
-            return None
-
-        proj_id = str(self.settings.get("google_user_project_id") or "").strip()
-        if not proj_id:
-            discovered = discover_user_google_ai_projects(access_tok)
-            if discovered:
-                proj_id = discovered[0]["project_id"]
-                has_bill = "true" if discovered[0].get("billing_enabled") else "false"
-                self.settings["google_user_project_id"] = proj_id
+            uid = str(self.settings.get("_user_id") or "").strip()
+            if refresh_tok and (not access_tok or (expires_at > 0 and time.time() >= expires_at - 120)):
+                refreshed = refresh_google_access_token(refresh_tok)
+                access_tok = refreshed["access_token"]
+                new_exp = str(refreshed["expires_at"])
+                self.settings["google_oauth_access_token"] = access_tok
+                self.settings["google_oauth_expires_at"] = new_exp
                 if uid:
                     save_user_settings(
                         uid,
                         {
-                            "google_user_project_id": proj_id,
-                            "google_projects_json": json.dumps(discovered, ensure_ascii=False),
-                            "google_billing_enabled": has_bill,
+                            "google_oauth_access_token": access_tok,
+                            "google_oauth_expires_at": new_exp,
                         },
                     )
-        if not proj_id:
-            raise LLMConfigurationError(
-                "Tài khoản Google của bạn chưa có Project kích hoạt Google AI / Cloud Credit. "
-                "Hãy mở https://aistudio.google.com bằng đúng tài khoản Gmail này để nhận $10/tháng Credit của gói Google AI Pro (hoặc tạo 1 Project), sau đó bấm 'Đồng bộ lại từ Google'."
-            )
-        return access_tok, proj_id
+
+            if not access_tok:
+                return None
+
+            proj_id = str(self.settings.get("google_user_project_id") or "").strip()
+            if not proj_id:
+                discovered = discover_user_google_ai_projects(access_tok)
+                if discovered:
+                    proj_id = discovered[0]["project_id"]
+                    has_bill = "true" if discovered[0].get("billing_enabled") else "false"
+                    self.settings["google_user_project_id"] = proj_id
+                    if uid:
+                        save_user_settings(
+                            uid,
+                            {
+                                "google_user_project_id": proj_id,
+                                "google_projects_json": json.dumps(discovered, ensure_ascii=False),
+                                "google_billing_enabled": has_bill,
+                            },
+                        )
+            if not proj_id:
+                raise LLMConfigurationError(
+                    "Tài khoản Google của bạn chưa có Project kích hoạt Google AI / Cloud Credit. "
+                    "Hãy mở https://aistudio.google.com bằng đúng tài khoản Gmail này để nhận $10/tháng Credit của gói Google AI Pro (hoặc tạo 1 Project), sau đó bấm 'Đồng bộ lại từ Google'."
+                )
+            return access_tok, proj_id
 
     def _get_gemini_key(self) -> str:
         if self.custom_profile is not None:
@@ -477,8 +480,9 @@ class LLMGateway:
             )
         return key
 
-    def _get_gemini_client(self, force_vertex: bool = False) -> genai.Client:
-        # Ưu tiên khóa API riêng nếu người dùng chủ động dán; nếu không có khóa tay thì chạy thẳng bằng phiên Đăng nhập Google OAuth của họ!
+    def _get_gemini_client(self, force_vertex: bool = False, timeout_ms: int = 210000) -> genai.Client:
+        # Tắt vòng lặp retry ngầm 5 lần (max_retries=4) bên trong google-genai SDK để kiểm soát chính xác thời gian phản hồi
+        read_sec = max(12.0, timeout_ms / 1000.0)
         has_manual_key = (
             bool(str(self.custom_profile.get("api_key") or "").strip())
             if self.custom_profile is not None
@@ -495,16 +499,20 @@ class LLMGateway:
                         project=proj_id,
                         location="global",
                         credentials=creds,
+                        http_options={"timeout": timeout_ms, "retry_options": {"attempts": 1}},
                     )
                 ensure_gemini_service_enabled(access_tok, proj_id)
                 hc = httpx.Client(
                     auth=_GoogleUserOAuth(access_tok, proj_id),
-                    timeout=httpx.Timeout(connect=15.0, read=210.0, write=30.0, pool=15.0),
+                    timeout=httpx.Timeout(connect=10.0, read=read_sec, write=20.0, pool=10.0),
                 )
-                return genai.Client(api_key="GOOGLE_OAUTH_SESSION", http_options={"httpx_client": hc})
+                return genai.Client(
+                    api_key="GOOGLE_OAUTH_SESSION",
+                    http_options={"httpx_client": hc, "timeout": timeout_ms, "retry_options": {"attempts": 1}},
+                )
         return genai.Client(
             api_key=self._get_gemini_key(),
-            http_options={"timeout": 210000},
+            http_options={"timeout": timeout_ms, "retry_options": {"attempts": 1}},
         )
 
     def _get_claude_key_and_url(self) -> tuple[str, str]:
@@ -627,19 +635,48 @@ class LLMGateway:
         temperature: float,
         structured_json_cap: int = 0,
     ) -> dict[str, Any]:
+        """Builds Interactions API generation_config strictly following official Gemini 4 & 3.5 parameter rules."""
         cfg: dict[str, Any] = {}
-        if structured_json_cap > 0:
-            # Giới hạn an toàn cho JSON có cấu trúc để ngăn model lặp vô tận trên bảng số liệu PDF (vẫn mở không giới hạn ở Phòng 4 viết bài!)
-            cfg["max_output_tokens"] = structured_json_cap
-        elif self.max_output_tokens > 0:
-            cfg["max_output_tokens"] = self.max_output_tokens
-        if candidate_model.startswith("gemini-4"):
-            # Bóc tách JSON (structured_json_cap > 0) dùng 'minimal' để phản hồi tức thì 3-6s; viết bài sâu dùng mức người dùng chọn
+        is_gem4 = candidate_model.startswith("gemini-4")
+        is_gem3_modern = candidate_model.startswith(("gemini-3.5", "gemini-3.6", "gemini-3.8", "gemini-3.1-flash-lite"))
+
+        if is_gem4:
+            # Trên Gemini 4: input + thinking + output dùng chung cửa sổ token, tài liệu chính thức yêu cầu max_output_tokens >= 32768
+            # và thinking_level hợp lệ là ('low', 'medium', 'high') [+ 'xhigh' cho hydrogen/neon]; TUYỆT ĐỐI không gửi 'minimal' hay 'temperature'.
+            if structured_json_cap > 0:
+                cfg["max_output_tokens"] = max(structured_json_cap, 32768)
+            elif self.max_output_tokens > 0:
+                cfg["max_output_tokens"] = max(self.max_output_tokens, 32768)
+
             if structured_json_cap > 0 or tier == "fast":
-                cfg["thinking_level"] = "minimal"
+                cfg["thinking_level"] = "low"
             else:
-                cfg["thinking_level"] = self.thinking_level
+                supports_xhigh = candidate_model.startswith(("gemini-4-hydrogen", "gemini-4-neon"))
+                tl = self.thinking_level
+                if tl == "minimal":
+                    tl = "low"
+                elif tl == "xhigh" and not supports_xhigh:
+                    tl = "high"
+                cfg["thinking_level"] = tl
+        elif is_gem3_modern:
+            if structured_json_cap > 0:
+                cfg["max_output_tokens"] = max(structured_json_cap, 8192)
+            elif self.max_output_tokens > 0:
+                cfg["max_output_tokens"] = self.max_output_tokens
+
+            supports_minimal = not candidate_model.startswith("gemini-3.8")
+            if structured_json_cap > 0 or tier == "fast":
+                cfg["thinking_level"] = "minimal" if supports_minimal else "low"
+            else:
+                tl = self.thinking_level if self.thinking_level != "xhigh" else "high"
+                if tl == "minimal" and not supports_minimal:
+                    tl = "low"
+                cfg["thinking_level"] = tl
         else:
+            if structured_json_cap > 0:
+                cfg["max_output_tokens"] = structured_json_cap
+            elif self.max_output_tokens > 0:
+                cfg["max_output_tokens"] = self.max_output_tokens
             cfg["temperature"] = temperature
         return cfg
 
@@ -651,6 +688,7 @@ class LLMGateway:
         messages: list[dict[str, str]],
         temperature: float,
         want_json: bool = False,
+        max_wait_seconds: float | None = None,
     ) -> str:
         models_to_try = (
             self._groq_fallback_chain(primary_model, tier=tier)
@@ -658,18 +696,19 @@ class LLMGateway:
             else [primary_model]
         )
         last_exc: Exception | None = None
-        deadline = time.monotonic() + (55.0 if want_json else 240.0)
+        budget = max_wait_seconds if max_wait_seconds is not None else (55.0 if want_json else 240.0)
+        deadline = time.monotonic() + budget
 
         for mdl in models_to_try:
-            for attempt in range(2):
+            for attempt in range(1 if (max_wait_seconds is not None and max_wait_seconds <= 32.0) else 2):
                 remaining = deadline - time.monotonic()
-                if remaining <= 5.0:
+                if remaining <= 4.0:
                     break
                 use_stream = not want_json
                 kwargs_oai: dict[str, Any] = {
                     "model": mdl,
                     "messages": messages,
-                    "timeout": min(38.0 if want_json else 210.0, remaining),
+                    "timeout": min(budget - 1.0 if want_json else 210.0, remaining),
                 }
                 if use_stream:
                     kwargs_oai["stream"] = True
@@ -723,9 +762,10 @@ class LLMGateway:
         system_instruction: str = "",
         temperature: float = 0.3,
         use_stream: bool = True,
+        read_timeout: float = 210.0,
     ) -> str:
         api_key, msg_url = self._get_claude_key_and_url()
-        claude_max = self.max_output_tokens if self.max_output_tokens > 0 else 32000
+        claude_max = self.max_output_tokens if self.max_output_tokens > 0 else (4096 if not use_stream else 32000)
         body: dict[str, Any] = {
             "model": model,
             "max_tokens": min(max(claude_max, 2048), 32000),
@@ -740,7 +780,7 @@ class LLMGateway:
             "anthropic-version": "2023-06-01",
             "content-type": "application/json",
         }
-        t_cfg = httpx.Timeout(connect=15.0, read=210.0, write=30.0, pool=15.0)
+        t_cfg = httpx.Timeout(connect=12.0, read=read_timeout, write=25.0, pool=12.0)
 
         with httpx.Client(timeout=t_cfg) as client:
             if use_stream:
@@ -841,7 +881,10 @@ class LLMGateway:
                         last_exc = exc
                         err_s = str(exc)
                         if "thinking_level" in err_s.lower() and "thinking_level" in gen_cfg:
-                            gen_cfg.pop("thinking_level", None)
+                            if gen_cfg.get("thinking_level") != "low":
+                                gen_cfg["thinking_level"] = "low"
+                            else:
+                                gen_cfg.pop("thinking_level", None)
                             try:
                                 return self._consume_gemini_stream_or_unary(client, kwargs)
                             except Exception as exc_tl:
@@ -893,33 +936,37 @@ class LLMGateway:
         system_instruction: str = "",
         tier: str = "fast",
         temperature: float = 0.2,
+        max_wait_seconds: float = 65.0,
     ) -> T:
         model = self._resolve_model(tier=tier)
         json_schema = schema_model.model_json_schema()
 
         if self.provider == "gemini":
-            client = self._get_gemini_client()
+            per_call_timeout = min(max_wait_seconds - 2.0, 42.0) if max_wait_seconds > 10.0 else max_wait_seconds
+            client = self._get_gemini_client(timeout_ms=int(max(12.0, per_call_timeout) * 1000))
             last_exc: Exception | None = None
-            deadline = time.monotonic() + 55.0
+            deadline = time.monotonic() + max_wait_seconds
 
             models_chain = self._gemini_fallback_chain(model, tier=tier)
+            max_attempts = 1 if max_wait_seconds <= 32.0 else (2 if len(models_chain) == 1 else 1)
+
             for candidate_model in models_chain:
                 gen_cfg = self._build_gemini_gen_config(
                     candidate_model,
                     tier=tier,
                     temperature=temperature,
-                    structured_json_cap=4096,
+                    structured_json_cap=32768 if candidate_model.startswith("gemini-4") else 8192,
                 )
-                for attempt in range(2 if len(models_chain) == 1 else 1):
+                for attempt in range(max_attempts):
                     remaining = deadline - time.monotonic()
-                    if remaining <= 5.0:
+                    if remaining <= 4.0:
                         break
                     kwargs: dict[str, Any] = {
                         "model": candidate_model,
                         "input": prompt,
                         "store": False,
                         "generation_config": gen_cfg,
-                        "timeout": min(36.0, remaining),
+                        "timeout": min(per_call_timeout, remaining),
                         "automatic_continuation": False,
                         "response_format": {
                             "type": "text",
@@ -931,16 +978,28 @@ class LLMGateway:
                         kwargs["system_instruction"] = system_instruction
                     try:
                         interaction = client.interactions.create(**kwargs)
-                        raw_json = _strip_json_fences(interaction.output_text or "{}")
+                        raw_txt = interaction.output_text or ""
+                        if not raw_txt and getattr(interaction, "steps", None):
+                            text_parts = []
+                            for st in interaction.steps:
+                                if getattr(st, "type", "") == "model_output":
+                                    for blk in (getattr(st, "content", None) or []):
+                                        if getattr(blk, "text", ""):
+                                            text_parts.append(blk.text)
+                            raw_txt = "".join(text_parts)
+                        raw_json = _strip_json_fences(raw_txt or "{}")
                         try:
                             return schema_model.model_validate_json(raw_json)
                         except Exception:
-                            return schema_model.model_validate_json(_repair_truncated_json(interaction.output_text or "{}"))
+                            return schema_model.model_validate_json(_repair_truncated_json(raw_txt or "{}"))
                     except Exception as exc:
                         last_exc = exc
                         err_s = str(exc)
                         if "thinking_level" in err_s.lower() and "thinking_level" in gen_cfg:
-                            gen_cfg.pop("thinking_level", None)
+                            if gen_cfg.get("thinking_level") != "low":
+                                gen_cfg["thinking_level"] = "low"
+                            else:
+                                gen_cfg.pop("thinking_level", None)
                             try:
                                 interaction = client.interactions.create(**kwargs)
                                 raw_json = _strip_json_fences(interaction.output_text or "{}")
@@ -951,13 +1010,16 @@ class LLMGateway:
                                 err_s = str(exc)
                         if ("SERVICE_DISABLED" in err_s or "generativelanguage.googleapis.com" in err_s) and not (self.settings.get("gemini_api_key") or "").strip():
                             try:
-                                v_client = self._get_gemini_client(force_vertex=True)
+                                v_client = self._get_gemini_client(
+                                    force_vertex=True,
+                                    timeout_ms=int(max(12.0, per_call_timeout) * 1000),
+                                )
                                 interaction = v_client.interactions.create(**kwargs)
                                 raw_json = _strip_json_fences(interaction.output_text or "{}")
                                 return schema_model.model_validate_json(raw_json)
                             except Exception as v_exc:
                                 last_exc = v_exc
-                        if self._is_transient_overload(exc):
+                        if self._is_transient_overload(exc) and (deadline - time.monotonic()) > 10.0:
                             time.sleep(1.0)
                             continue
                         raise
@@ -977,6 +1039,7 @@ class LLMGateway:
                 system_instruction=system_instruction,
                 temperature=temperature,
                 use_stream=False,
+                read_timeout=min(max_wait_seconds, 65.0),
             )
             for candidate_json in (_strip_json_fences(raw), _repair_truncated_json(raw)):
                 try:
@@ -988,7 +1051,8 @@ class LLMGateway:
         if self.provider in OPENAI_COMPAT_PROVIDERS or self.provider == "openai":
             client = self._get_openai_compat_client()
             last_err: Exception | None = None
-            for attempt in range(2):
+            attempts_cnt = 1 if max_wait_seconds <= 32.0 else 2
+            for attempt in range(attempts_cnt):
                 extra_hint = (
                     "\nLƯU Ý: Hãy viết nội dung các trường `notes` thật ngắn gọn (dưới 15 từ mỗi mục) để JSON hoàn chỉnh."
                     if attempt == 1
@@ -1005,6 +1069,7 @@ class LLMGateway:
                     messages=messages,
                     temperature=temperature,
                     want_json=True,
+                    max_wait_seconds=max_wait_seconds,
                 )
                 for candidate_json in (_strip_json_fences(raw_text), _repair_truncated_json(raw_text)):
                     try:

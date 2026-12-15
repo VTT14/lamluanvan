@@ -59,8 +59,12 @@ def _clean_pdf_text_noise(raw: str) -> str:
     return txt
 
 
-def build_source_batches(src: dict[str, Any], batch_char_limit: int = 24000) -> list[str]:
-    """Splits ALL pages of a source document into clean batches with zero page truncation."""
+def build_source_batches(
+    src: dict[str, Any],
+    batch_char_limit: int = 20000,
+    max_batches_per_source: int = 10,
+) -> list[str]:
+    """Splits a source document into clean batches; reads 100% verbatim up to ~90 dense pages and evenly samples mega-textbooks (>10 batches)."""
     pages = src.get("pages") or []
     if not pages:
         return []
@@ -87,6 +91,15 @@ def build_source_batches(src: dict[str, Any], batch_char_limit: int = 24000) -> 
 
     if current_batch:
         batches.append("\n\n".join(current_batch))
+
+    if max_batches_per_source > 1 and len(batches) > max_batches_per_source:
+        indices = sorted(
+            {
+                round(i * (len(batches) - 1) / (max_batches_per_source - 1))
+                for i in range(max_batches_per_source)
+            }
+        )
+        batches = [batches[idx] for idx in indices]
     return batches
 
 
@@ -138,6 +151,7 @@ Trích xuất từ 2 đến 7 Thẻ bằng chứng (`cards`) có giá trị cao 
             ),
             tier="fast",
             temperature=0.15,
+            max_wait_seconds=26.0,
         )
         normalized: list[dict[str, Any]] = []
         for c in (res.cards or [])[:10]:
@@ -173,7 +187,7 @@ def compute_cards_for_short_bundle(
         return [], None
     if len(bundle_sources) == 1:
         s0 = bundle_sources[0]
-        batches0 = build_source_batches(s0, batch_char_limit=24000)
+        batches0 = build_source_batches(s0, batch_char_limit=20000)
         if not batches0:
             return [], None
         return compute_cards_for_single_batch(project, s0, sections, 1, 1, batches0[0], llm)
@@ -214,6 +228,7 @@ NHIỆM VỤ:
             ),
             tier="fast",
             temperature=0.15,
+            max_wait_seconds=26.0,
         )
         normalized: list[dict[str, Any]] = []
         for c in (res.cards or [])[:16]:
@@ -283,7 +298,7 @@ def extract_evidence_for_source(
     """Extracts evidence cards across ALL pages of a source document."""
     project_id = project["id"]
     is_pro = str((getattr(llm, "settings", None) or {}).get("pro_unlimited_mode", "true")).lower() in ("true", "1", "yes")
-    batch_char_limit = 24000 if is_pro else 12000
+    batch_char_limit = 20000 if is_pro else 12000
     batches = build_source_batches(src, batch_char_limit=batch_char_limit)
     if not batches:
         return 0

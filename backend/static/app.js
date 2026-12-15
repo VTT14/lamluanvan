@@ -23,6 +23,8 @@ const state = {
   explicitSamples: new Set(),
   stepRunnerActive: false,
   pauseRequested: false,
+  stepAbortController: null,
+  stepRunToken: 0,
   execTimerHandle: null,
   execStartTs: 0,
   isServerless: false,
@@ -54,9 +56,10 @@ const AGY_MODEL_GROUPS = [
     models: [
       { label: "Gemini 4 Carbon (Medium)", tierDesc: "Khuyên dùng • Chuyên sâu & Nhanh", deep: "gemini-4-carbon", fast: "gemini-4-hydrogen", thinking: "medium" },
       { label: "Gemini 4 Carbon (High)", tierDesc: "Suy luận tối đa • Luận văn lớn", deep: "gemini-4-carbon", fast: "gemini-4-hydrogen", thinking: "high" },
+      { label: "Gemini 4 Neon", tierDesc: "Thế hệ mới • Suy luận sâu & tốc độ cao", deep: "gemini-4-neon", fast: "gemini-4-hydrogen", thinking: "high" },
       { label: "Gemini 4 Argon", tierDesc: "Suy luận hiệu suất cao • Tốc độ nhanh", deep: "gemini-4-argon", fast: "gemini-4-hydrogen", thinking: "medium" },
       { label: "Gemini 4 Hydrogen", tierDesc: "Cân bằng & Phản hồi tức thì", deep: "gemini-4-hydrogen", fast: "gemini-4-hydrogen", thinking: "low" },
-      { label: "Gemini 3.5 Flash-Lite", tierDesc: "Siêu tốc • Thông lượng cực cao", deep: "gemini-3.5-flash-lite", fast: "gemini-3.5-flash-lite", thinking: "low" },
+      { label: "Gemini 3.5 Flash-Lite", tierDesc: "Siêu tốc • Thông lượng cực cao", deep: "gemini-3.5-flash-lite", fast: "gemini-3.5-flash-lite", thinking: "minimal" },
     ],
   },
   {
@@ -242,7 +245,7 @@ async function api(url, opts = {}) {
   if (state.token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${state.token}`);
   }
-  const res = await fetch(url, { ...opts, headers });
+  const res = await fetch(url, { cache: "no-store", ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !url.startsWith("/api/auth/")) {
     setAuthToken("");
@@ -630,18 +633,19 @@ async function selectAgyModel(provider, deepModel, fastModel, displayLabel, thin
       });
       await loadSettings();
       const curProj = state.bundle?.project;
-      if (
+      const wasActiveOrFailed =
         state.currentProjectId &&
         curProj &&
-        (curProj.status === "failed" || (ACTIVE_STATUSES.has(curProj.status) && !state.stepRunnerActive))
-      ) {
+        (curProj.status === "failed" || ACTIVE_STATUSES.has(curProj.status));
+      if (wasActiveOrFailed) {
         const pid = state.currentProjectId;
+        abortCurrentStepRunner();
         await ensureProjectRestoredIfColdStart(pid);
-        if (curProj.status === "failed") {
+        if (state.bundle?.project?.status === "failed") {
           const resumed = await api(`/api/projects/${pid}/retry`, { method: "POST" });
           applyBundleUpdate(resumed, true);
         }
-        toast(`🔄 Đã chuyển sang ${displayLabel} — Tiếp tục chạy dự án!`);
+        toast(`🔄 Đã chuyển sang ${displayLabel} — Tiếp tục chạy dự án ngay!`);
         driveStepPipeline(pid);
       } else {
         toast(`✓ Đã chọn model làm việc: ${displayLabel}`);
@@ -1243,8 +1247,22 @@ function addFilesToSelection(fileList) {
   renderSelectedFiles();
 }
 
+function abortCurrentStepRunner() {
+  state.stepRunToken += 1;
+  if (state.stepAbortController) {
+    try {
+      state.stepAbortController.abort();
+    } catch {}
+    state.stepAbortController = null;
+  }
+  state.stepRunnerActive = false;
+}
+
 /* ==================== WORKSPACE & ATOMIC STEP RUNNER ==================== */
 async function openProject(projectId, preserveOutlineEdits = false) {
+  if (state.currentProjectId !== projectId) {
+    abortCurrentStepRunner();
+  }
   state.currentProjectId = projectId;
   $("viewCreate").classList.add("hidden");
   $("viewAdmin").classList.add("hidden");
@@ -1297,7 +1315,10 @@ function _startExecTelemetry(project) {
         groq: s.groq_fast_model || "openai/gpt-oss-20b",
         openrouter: s.openrouter_fast_model || "google/gemini-4-hydrogen",
         ollama: s.ollama_model || "qwen3.8:27b",
-        gemini: (s.gemini_fast_model && s.gemini_fast_model !== "gemini-4-carbon") ? s.gemini_fast_model : "gemini-4-hydrogen",
+        gemini:
+          s.gemini_fast_model && !["gemini-4-carbon", "gemini-4-neon"].includes(s.gemini_fast_model)
+            ? s.gemini_fast_model
+            : "gemini-4-hydrogen",
         custom: cusObj?.fast_model || cusObj?.deep_model || "custom-model",
       }
     : {
@@ -1314,9 +1335,10 @@ function _startExecTelemetry(project) {
   $("apiExecModelPill").textContent = `⚡ ${prov} • ${mdl}`;
   const [baseStLabel] = STATUS_LABELS[project?.status] || ["Đang kết nối API..."];
   const qa = project?.qa_report || {};
+  const cardsTag = typeof qa.extract_cards_count === "number" ? ` • ${qa.extract_cards_count} thẻ` : "";
   const extraCount =
     project?.status === "extracting_evidence" && qa.extract_total_sources
-      ? ` (${qa.extract_done_sources || 0}/${qa.extract_total_sources} tài liệu — 4 luồng song song)`
+      ? ` (${qa.extract_done_sources || 0}/${qa.extract_total_sources} tài liệu${cardsTag} — 3 luồng tốc độ cao)`
       : "";
   $("apiExecTitle").textContent = baseStLabel + extraCount;
 
@@ -1340,86 +1362,135 @@ function _stopExecTelemetry() {
   }
 }
 
-async function runStepViaSseStream(projectId) {
+async function runStepViaSseStream(projectId, signal) {
   const headers = new Headers({ "Content-Type": "application/json" });
   if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
 
-  const resp = await fetch(`/api/projects/${projectId}/run-step-stream`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ settings_override: getCachedSettings() }),
-  });
+  const curStatus = state.bundle?.project?.status || "";
+  const maxStepMs = curStatus === "writing" ? 245000 : 85000;
+  let stepTimedOut = false;
+  const localCtrl = new AbortController();
+  const onParentAbort = () => localCtrl.abort();
+  if (signal) {
+    if (signal.aborted) localCtrl.abort();
+    else signal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const timerId = setTimeout(() => {
+    stepTimedOut = true;
+    localCtrl.abort();
+  }, maxStepMs);
 
-  if (resp.status === 401) {
-    setAuthToken("");
-    showAuthScreen("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
-    const err401 = new Error("Phiên đăng nhập đã hết hạn.");
-    err401.status = 401;
-    throw err401;
-  }
-  if (!resp.ok) {
-    const errData = await resp.json().catch(() => ({}));
-    const errHttp = new Error(errData.detail || `Lỗi HTTP ${resp.status}`);
-    errHttp.status = resp.status;
-    throw errHttp;
-  }
-  if (!resp.body || !resp.body.getReader) {
-    return await api(`/api/projects/${projectId}/run-step`, {
+  const _handleSsePart = (part, ref) => {
+    const dataLines = part
+      .split("\n")
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).trim());
+    if (!dataLines.length) return;
+    const rawJson = dataLines.join("\n").trim();
+    if (!rawJson) return;
+    let evt;
+    try {
+      evt = JSON.parse(rawJson);
+    } catch {
+      return;
+    }
+    if (evt.type === "heartbeat") {
+      const subEl = $("apiExecSub");
+      if (subEl) {
+        subEl.textContent = `⚡ Luồng kết nối ổn định (${evt.elapsed}s) — ${evt.latest_log || "Đang xử lý..."}`;
+      }
+      if (evt.qa_report && evt.qa_report.extract_progress_pct) {
+        const pct = Number(evt.qa_report.extract_progress_pct);
+        $("pipelineProgressFill").style.width = `${pct}%`;
+        $("pipelineProgressText").textContent = `${pct}%`;
+      }
+    } else if (evt.type === "done") {
+      ref.finalResult = evt.result;
+    } else if (evt.type === "error") {
+      const errEvt = new Error(evt.detail || "Lỗi xử lý chặng trên máy chủ.");
+      errEvt.status = 500;
+      throw errEvt;
+    }
+  };
+
+  try {
+    const resp = await fetch(`/api/projects/${projectId}/run-step-stream`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      headers,
+      signal: localCtrl.signal,
       body: JSON.stringify({ settings_override: getCachedSettings() }),
     });
-  }
 
-  const reader = resp.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-  let finalResult = null;
+    if (resp.status === 401) {
+      setAuthToken("");
+      showAuthScreen("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+      const err401 = new Error("Phiên đăng nhập đã hết hạn.");
+      err401.status = 401;
+      throw err401;
+    }
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      const errHttp = new Error(errData.detail || `Lỗi HTTP ${resp.status}`);
+      errHttp.status = resp.status;
+      throw errHttp;
+    }
+    if (!resp.body || !resp.body.getReader) {
+      return await api(`/api/projects/${projectId}/run-step`, {
+        method: "POST",
+        signal: localCtrl.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings_override: getCachedSettings() }),
+      });
+    }
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split("\n\n");
-    buffer = parts.pop() || "";
-    for (const part of parts) {
-      const line = part
-        .split("\n")
-        .find((l) => l.startsWith("data:"));
-      if (!line) continue;
-      const rawJson = line.slice(5).trim();
-      if (!rawJson) continue;
-      let evt;
-      try {
-        evt = JSON.parse(rawJson);
-      } catch {
-        continue;
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    const ref = { finalResult: null };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        buffer += decoder.decode();
+        break;
       }
-      if (evt.type === "heartbeat") {
-        const subEl = $("apiExecSub");
-        if (subEl) {
-          subEl.textContent = `⚡ Luồng kết nối ổn định (${evt.elapsed}s) — ${evt.latest_log || "Đang xử lý..."}`;
-        }
-      } else if (evt.type === "done") {
-        finalResult = evt.result;
-      } else if (evt.type === "error") {
-        const errEvt = new Error(evt.detail || "Lỗi xử lý chặng trên máy chủ.");
-        errEvt.status = 500;
-        throw errEvt;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() || "";
+      for (const part of parts) {
+        _handleSsePart(part, ref);
       }
     }
-  }
 
-  if (!finalResult) {
-    const cutErr = new Error("Luồng kết nối tạm ngắt giữa chừng — đang tự động đồng bộ lại...");
-    cutErr.isTransientStreamCut = true;
-    throw cutErr;
+    if (buffer.trim()) {
+      for (const part of buffer.replace(/\r\n/g, "\n").split("\n\n")) {
+        if (part.trim()) _handleSsePart(part, ref);
+      }
+    }
+
+    if (!ref.finalResult) {
+      const cutErr = new Error("Luồng kết nối tạm ngắt — đang tự động đồng bộ lại tiến độ...");
+      cutErr.isTransientStreamCut = true;
+      throw cutErr;
+    }
+    return ref.finalResult;
+  } catch (err) {
+    if (stepTimedOut) {
+      const toErr = new Error("Chặng xử lý quá thời gian chờ — đang tự động đồng bộ và chạy tiếp...");
+      toErr.isTransientStreamCut = true;
+      throw toErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+    if (signal) signal.removeEventListener("abort", onParentAbort);
   }
-  return finalResult;
 }
 
 async function driveStepPipeline(projectId) {
   if (state.stepRunnerActive) return;
+  const myRunToken = ++state.stepRunToken;
   state.stepRunnerActive = true;
   state.pauseRequested = false;
   $("liveIndicator").classList.remove("hidden");
@@ -1430,30 +1501,49 @@ async function driveStepPipeline(projectId) {
 
   let transientRetries = 0;
   try {
-    while (state.currentProjectId === projectId && !state.pauseRequested) {
-      await ensureProjectRestoredIfColdStart(projectId);
+    while (
+      state.currentProjectId === projectId &&
+      !state.pauseRequested &&
+      state.stepRunToken === myRunToken
+    ) {
+      const freshBundle = await ensureProjectRestoredIfColdStart(projectId);
+      if (freshBundle?.project) {
+        applyBundleUpdate(freshBundle, true);
+        if (!ACTIVE_STATUSES.has(freshBundle.project.status)) {
+          break;
+        }
+      }
       _startExecTelemetry(state.bundle?.project);
+      const stepCtrl = new AbortController();
+      state.stepAbortController = stepCtrl;
       let res;
       try {
-        res = await runStepViaSseStream(projectId);
+        res = await runStepViaSseStream(projectId, stepCtrl.signal);
         transientRetries = 0;
       } catch (stepErr) {
+        if (state.pauseRequested || state.stepRunToken !== myRunToken || stepErr.name === "AbortError") {
+          break;
+        }
         const isNetOrTimeout =
           stepErr.isTransientStreamCut ||
           stepErr.status === 504 ||
           stepErr.status === 502 ||
           stepErr.status === 503 ||
           stepErr.name === "TypeError";
-        if (isNetOrTimeout && transientRetries < 3) {
+        if (isNetOrTimeout && transientRetries < 4) {
           transientRetries += 1;
-          toast(`⏳ Mạng/Máy chủ đang bận — Tự động kết nối lại chặng hiện tại (lần ${transientRetries}/3)...`);
-          await new Promise((r) => setTimeout(r, 2000));
+          toast(`⏳ Tự động đồng bộ & tiếp tục chặng hiện tại (lần ${transientRetries}/4)...`);
+          await new Promise((r) => setTimeout(r, 1500));
           continue;
         }
         throw stepErr;
+      } finally {
+        if (state.stepAbortController === stepCtrl) {
+          state.stepAbortController = null;
+        }
       }
 
-      if (state.currentProjectId !== projectId) break;
+      if (state.currentProjectId !== projectId || state.stepRunToken !== myRunToken) break;
       applyBundleUpdate(res, false);
       await refreshProjectList();
 
@@ -1465,18 +1555,23 @@ async function driveStepPipeline(projectId) {
         await new Promise((r) => setTimeout(r, 1200));
       }
     }
-    if (state.pauseRequested) {
-      toast("⏸️ Đã tạm dừng gọi API. Bạn có thể bấm 'Chạy tiếp' bất cứ lúc nào.");
+    if (state.pauseRequested && state.stepRunToken === myRunToken) {
+      toast("⏸️ Đã tạm dừng ngay lập tức. Bạn có thể bấm 'Tiếp tục chạy dự án' bất cứ lúc nào.");
     }
   } catch (err) {
-    console.error("Step pipeline error:", err);
-    toast(`⚠️ Tạm dừng: ${err.message}`);
+    if (state.stepRunToken === myRunToken && err.name !== "AbortError") {
+      console.error("Step pipeline error:", err);
+      toast(`⚠️ Tạm dừng: ${err.message}`);
+    }
   } finally {
-    state.stepRunnerActive = false;
-    _stopExecTelemetry();
-    $("liveIndicator").classList.toggle("hidden", true);
-    if (state.bundle?.project) {
-      renderHeaderAndDepartments();
+    if (state.stepRunToken === myRunToken) {
+      state.stepRunnerActive = false;
+      state.stepAbortController = null;
+      _stopExecTelemetry();
+      $("liveIndicator").classList.toggle("hidden", true);
+      if (state.bundle?.project) {
+        renderHeaderAndDepartments();
+      }
     }
   }
 }
@@ -2354,7 +2449,9 @@ function initEvents() {
   const retryHandler = async () => {
     if (!state.currentProjectId) return;
     const pid = state.currentProjectId;
-    await ensureProjectRestoredIfColdStart(pid);
+    abortCurrentStepRunner();
+    const fresh = await ensureProjectRestoredIfColdStart(pid);
+    if (fresh) applyBundleUpdate(fresh, true);
     const curStatus = state.bundle?.project?.status;
     if (curStatus === "failed") {
       const bundle = await api(`/api/projects/${pid}/retry`, { method: "POST" });
@@ -2392,10 +2489,16 @@ function initEvents() {
     }
   });
 
-  // Pause API execution
+  // Pause API execution immediately via AbortController
   $("btnPausePipeline").addEventListener("click", () => {
     state.pauseRequested = true;
-    $("apiExecTitle").textContent = "Đang tạm dừng sau chặng hiện tại...";
+    abortCurrentStepRunner();
+    _stopExecTelemetry();
+    $("liveIndicator").classList.toggle("hidden", true);
+    if (state.bundle?.project) {
+      renderHeaderAndDepartments();
+    }
+    toast("⏸️ Đã tạm dừng ngay lập tức. Bạn có thể bấm 'Tiếp tục chạy dự án' bất cứ lúc nào.");
   });
 
   // Provider Card selector, Custom AI Profile events & Live Model Discovery
